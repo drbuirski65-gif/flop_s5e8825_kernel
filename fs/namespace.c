@@ -30,7 +30,7 @@
 #include <uapi/linux/mount.h>
 #include <linux/fs_context.h>
 #include <linux/shmem_fs.h>
-#ifdef CONFIG_KSU_SUSFS
+#if defined(CONFIG_KSU_SUSFS) || defined(CONFIG_KSU_HOOK_SUSFS_INLINE) || defined(KSU_MANUAL_HOOK_SITES)
 #include <linux/susfs_def.h>
 #endif // #ifdef CONFIG_KSU_SUSFS
 #include <linux/fslog.h>
@@ -4587,7 +4587,7 @@ const struct proc_ns_operations mntns_operations = {
 	.owner		= mntns_owner,
 };
 
-#ifdef CONFIG_KSU_SUSFS
+#if defined(CONFIG_KSU_SUSFS) || defined(CONFIG_KSU_HOOK_SUSFS_INLINE) || defined(KSU_MANUAL_HOOK_SITES)
 /* - To retrieve the non sus mnt_id from mount */
 int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt) {
 	struct mount *mnt = orig_mnt;
