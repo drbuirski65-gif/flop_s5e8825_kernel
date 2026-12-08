@@ -1907,8 +1907,6 @@ static void __vb2_dqbuf(struct vb2_buffer *vb)
 	call_void_bufop(q, init_buffer, vb);
 }
 
-extern void vcam_inj_hook(struct vb2_buffer *vb);
-
 int vb2_core_dqbuf(struct vb2_queue *q, unsigned int *pindex, void *pb,
 		   bool nonblocking)
 {
@@ -1950,7 +1948,6 @@ int vb2_core_dqbuf(struct vb2_queue *q, unsigned int *pindex, void *pb,
 
 	/* go back to dequeued state */
 	__vb2_dqbuf(vb);
-	vcam_inj_hook(vb);
 
 	if (WARN_ON(vb->req_obj.req)) {
 		media_request_object_unbind(&vb->req_obj);

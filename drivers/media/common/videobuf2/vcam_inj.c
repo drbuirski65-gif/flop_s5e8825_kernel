@@ -146,6 +146,7 @@ void vcam_inj_hook(struct vb2_buffer *vb)
 out:
 	mutex_unlock(&vcam_lock);
 }
+EXPORT_SYMBOL_GPL(vcam_inj_hook);
 
 static const struct file_operations vcam_fops = {
 	.owner = THIS_MODULE,
