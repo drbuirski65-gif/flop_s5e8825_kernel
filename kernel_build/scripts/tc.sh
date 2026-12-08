@@ -106,9 +106,7 @@ get_toolchain() {
                     | tail -n1
                 )
 
-                if [ -z "$CURRENT_CLANG" ]; then CURRENT_CLANG="clang-r639965"; find any clang-r### dirs in $AOSP_LIST"
-                    exit 1
-                fi
+                if [ -z "$CURRENT_CLANG" ]; then CURRENT_CLANG="clang-r639965"; fi
 
                 log_info "Latest AOSP Clang is $CURRENT_CLANG, downloading…"
                 local archive_name="${CURRENT_CLANG}.tar.gz"
