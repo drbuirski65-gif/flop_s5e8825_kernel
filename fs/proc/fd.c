@@ -13,7 +13,7 @@
 #include <linux/fs.h>
 
 #include <linux/proc_fs.h>
-#if defined(CONFIG_KSU_SUSFS) || defined(CONFIG_KSU_HOOK_SUSFS_INLINE) || defined(KSU_MANUAL_HOOK_SITES)
+#ifdef CONFIG_KSU_SUSFS
 #include <linux/susfs_def.h>
 #endif // #ifdef CONFIG_KSU_SUSFS
 

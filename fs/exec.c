@@ -1914,7 +1914,7 @@ __attribute__((hot))
 extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,
 				void *argv, void *envp, int *flags);
 #endif
-#if defined(CONFIG_KSU_SUSFS) || defined(CONFIG_KSU_HOOK_SUSFS_INLINE) || defined(KSU_MANUAL_HOOK_SITES)
+#ifdef CONFIG_KSU_SUSFS
 extern int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv,
 				void *envp, int *flags, int *retval);
 #endif // #ifdef CONFIG_KSU_SUSFS
@@ -1927,7 +1927,7 @@ static int do_execveat_common(int fd, struct filename *filename,
 {
 	struct linux_binprm *bprm;
 	int retval;
-#if defined(CONFIG_KSU_SUSFS) || defined(CONFIG_KSU_HOOK_SUSFS_INLINE) || defined(KSU_MANUAL_HOOK_SITES)
+#ifdef CONFIG_KSU_SUSFS
 	bool is_su_session = false;
 #ifdef CONFIG_KSU_HOOK_SUSFS_INLINE
 	bool is_ksu_preinit_session = false;
@@ -1964,7 +1964,7 @@ orig_flow:
 		goto orig_flow;
 
 	if (static_branch_likely(&ksu_su_compat_enabled)) {
-#if defined(CONFIG_KSU_SUSFS) || defined(CONFIG_KSU_HOOK_SUSFS_INLINE) || defined(KSU_MANUAL_HOOK_SITES)
+#ifdef CONFIG_KSU_SUSFS
 		is_su_session = !ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
 #else
 		ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
@@ -2040,7 +2040,7 @@ orig_flow:
 	}
 
 	retval = bprm_execve(bprm, fd, filename, flags);
-#if defined(CONFIG_KSU_SUSFS) || defined(CONFIG_KSU_HOOK_SUSFS_INLINE) || defined(KSU_MANUAL_HOOK_SITES)
+#ifdef CONFIG_KSU_SUSFS
 	if (unlikely(is_su_session)) {
 		(void)ksu_handle_post_execveat_sucompat(&fd, &filename, &argv, &envp, &flags, &retval);
 	}

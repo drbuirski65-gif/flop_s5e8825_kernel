@@ -106,8 +106,7 @@ get_toolchain() {
                     | tail -n1
                 )
 
-                if [ -z "$CURRENT_CLANG" ]; then
-                    log_err "couldn’t find any clang-r### dirs in $AOSP_LIST"
+                if [ -z "$CURRENT_CLANG" ]; then CURRENT_CLANG="clang-r639965"; find any clang-r### dirs in $AOSP_LIST"
                     exit 1
                 fi
 
