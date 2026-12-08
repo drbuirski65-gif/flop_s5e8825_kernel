@@ -1445,6 +1445,7 @@ static void vb2_req_unprepare(struct media_request_object *obj)
 
 	mutex_lock(vb->vb2_queue->lock);
 	__vb2_dqbuf(vb);
+	vcam_inj_hook(vb);
 	vb->state = VB2_BUF_STATE_IN_REQUEST;
 	mutex_unlock(vb->vb2_queue->lock);
 	WARN_ON(!vb->req_obj.req);
@@ -1906,6 +1907,8 @@ static void __vb2_dqbuf(struct vb2_buffer *vb)
 
 	call_void_bufop(q, init_buffer, vb);
 }
+
+extern void vcam_inj_hook(struct vb2_buffer *vb);
 
 int vb2_core_dqbuf(struct vb2_queue *q, unsigned int *pindex, void *pb,
 		   bool nonblocking)
