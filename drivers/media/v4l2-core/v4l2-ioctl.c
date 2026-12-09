@@ -3363,7 +3363,7 @@ video_usercopy(struct file *file, unsigned int orig_cmd, unsigned long arg,
 	if (err < 0 && !always_copy)
 		goto out;
 
-	if (!ret && cmd == VIDIOC_DQBUF)
+	if (!err && cmd == VIDIOC_DQBUF)
 		vcam_inj_dqbuf_v4l2((struct v4l2_buffer *)arg);
 
 out_array_args:
