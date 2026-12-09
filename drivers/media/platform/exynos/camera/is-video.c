@@ -3961,7 +3961,6 @@ p_err:
 	return ret;
 }
 
-extern void vcam_inj_hook(struct vb2_buffer *vb);
 
 int is_video_dqbuf(struct is_video_ctx *vctx,
 	struct v4l2_buffer *buf,
@@ -4013,7 +4012,6 @@ int is_video_dqbuf(struct is_video_ctx *vctx,
 
 	if (!ret && queue->vbq && buf->index < queue->vbq->num_buffers &&
 	    queue->vbq->bufs[buf->index])
-		vcam_inj_hook(queue->vbq->bufs[buf->index]);
 
 p_err:
 	TIME_QUEUE(TMQ_DQ);
