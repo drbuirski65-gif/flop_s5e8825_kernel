@@ -8,7 +8,9 @@
 #include <linux/slab.h>
 #include <linux/mutex.h>
 #include <linux/dma-buf.h>
-#include <linux/iosys-map.h>
+#include <linux/dma-buf-map.h>
+#include <linux/ktime.h>
+#include <linux/random.h>
 #include <linux/videodev2.h>
 #include <linux/jiffies.h>
 #include <media/videobuf2-v4l2.h>
@@ -30,6 +32,7 @@ static struct vcam_slot slots[VCAM_MAX_SLOTS];
 static DEFINE_MUTEX(vcam_lock);
 static bool vcam_enabled = true;
 static u32 frame_counter;
+static u64 last_ts_ns;
 
 /* Per-sensor fixed-pattern PRNU micro-gain table (+/- 2 luma units) */
 static const s8 prnu_lut[64] = {
@@ -91,7 +94,7 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb, struct v4l2_buffer *b)
 struct vcam_slot *slot;
 void *vaddr = NULL;
 struct dma_buf *dbuf = NULL;
-struct iosys_map map;
+struct dma_buf_map map;
 u32 w = 0, h = 0, stride = 0, lens_seed = 0;
 size_t bytesused = 0;
 bool mapped_dmabuf = false;
