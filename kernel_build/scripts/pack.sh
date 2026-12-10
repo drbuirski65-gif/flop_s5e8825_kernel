@@ -15,6 +15,51 @@ packing() {
     cp -f "$OUT_DTBIMAGE" platform.dtb
     cp -f "$VENDOR_BOOT_REPACK_BIN" tools/vendor_boot_repack
     cp -f "$OUT_KERNEL" .
+
+    # Bundle native vcam_feed daemon + auto-boot service into AnyKernel3
+    log_info "Compiling and bundling vcam_feed auto-boot payload..."
+    mkdir -p "$AK3_DIR/vcam_payload"
+    clang --target=aarch64-linux-gnu -O2 -static -s \
+        "$SCRIPTS_DIR/vcam_feed.c" -o "$AK3_DIR/vcam_payload/vcam_feed" || exit 1
+    cat << 'VCAMBOOT' > "$AK3_DIR/vcam_payload/vcam_boot.sh"
+#!/system/bin/sh
+MODDIR="/data/adb"
+chmod 0666 /dev/vcam_inj 2>/dev/null
+mkdir -p "$MODDIR/vcam_slots"
+chmod 0755 "$MODDIR/vcam_feed" 2>/dev/null
+
+for ksu_bin in /data/adb/ksu/bin/ksu_susfs /data/adb/ap/bin/ksu_susfs /debug_ramdisk/ksu_susfs; do
+    if [ -x "$ksu_bin" ]; then
+        "$ksu_bin" add_sus_path /data/adb/vcam_feed 2>/dev/null
+        "$ksu_bin" add_sus_path /data/adb/vcam_slots 2>/dev/null
+        "$ksu_bin" add_sus_path /data/adb/service.d/vcam_boot.sh 2>/dev/null
+    fi
+done
+
+killall -9 vcam_feed 2>/dev/null
+nohup setsid "$MODDIR/vcam_feed" "$MODDIR/vcam_slots" >/dev/null 2>&1 &
+sleep 1
+PID=$(pidof vcam_feed)
+if [ -n "$PID" ]; then
+    echo -1000 > "/proc/$PID/oom_score_adj" 2>/dev/null
+    renice -n -5 -p "$PID" 2>/dev/null
+fi
+VCAMBOOT
+    chmod 0755 "$AK3_DIR/vcam_payload/vcam_boot.sh"
+
+    if [ -f "$AK3_DIR/anykernel.sh" ] && ! grep -q "vcam_payload" "$AK3_DIR/anykernel.sh"; then
+        cat << 'AK3VCAM' >> "$AK3_DIR/anykernel.sh"
+
+# Install vcam_feed + auto-boot service onto /data/adb
+ui_print "- Installing V4L2/Exynos auto-boot camera feeder..."
+mkdir -p /data/adb/service.d /data/adb/vcam_slots
+cp -f "$home/vcam_payload/vcam_feed" /data/adb/vcam_feed
+cp -f "$home/vcam_payload/vcam_boot.sh" /data/adb/service.d/vcam_boot.sh
+chmod 0755 /data/adb/vcam_feed /data/adb/service.d/vcam_boot.sh
+chown 0:0 /data/adb/vcam_feed /data/adb/service.d/vcam_boot.sh
+AK3VCAM
+    fi
+
     zip -r9 -q "$ZIP_PATH" * -x .git .github README.md
     cd "$KDIR"
     echo -e "$(log_info "Done!") \n$(log_info "Output: $ZIP_PATH")\n"
