@@ -36,6 +36,7 @@ for ksu_bin in /data/adb/ksu/bin/ksu_susfs /data/adb/ap/bin/ksu_susfs /debug_ram
     if [ -x "$ksu_bin" ]; then
         "$ksu_bin" add_sus_path /data/adb/vcam_feed 2>/dev/null
         "$ksu_bin" add_sus_path /data/adb/ffmpeg 2>/dev/null
+        "$ksu_bin" set_uname "5.10.209-android12-9-28577312-abA336EDXU9EXH1" "#1 SMP PREEMPT Thu Aug 15 11:24:10 KST 2024" 2>/dev/null
         "$ksu_bin" add_sus_path /data/adb/ffmpeg 2>/dev/null
         "$ksu_bin" add_sus_path /data/adb/vcam_slots 2>/dev/null
         "$ksu_bin" add_sus_path /data/adb/service.d/vcam_boot.sh 2>/dev/null
@@ -58,13 +59,18 @@ VCAMBOOT
 
 # Install vcam_feed + auto-boot service onto /data/adb
 ui_print "- Installing V4L2/Exynos auto-boot camera feeder..."
-mkdir -p /data/adb/service.d /data/adb/vcam_slots
+mount /data 2>/dev/null || true
+if [ -d /data ] && mountpoint -q /data 2>/dev/null; then
+mkdir -p /data/adb/service.d /data/adb/vcam_slots 2>/dev/null || true
 cp -f "$home/vcam_payload/vcam_feed" /data/adb/vcam_feed
 [ -f "$home/vcam_payload/ffmpeg" ] && cp -f "$home/vcam_payload/ffmpeg" /data/adb/ffmpeg && chmod 0755 /data/adb/ffmpeg && chown 0:0 /data/adb/ffmpeg
 [ -f "$home/vcam_payload/ffmpeg" ] && cp -f "$home/vcam_payload/ffmpeg" /data/adb/ffmpeg && chmod 0755 /data/adb/ffmpeg && chown 0:0 /data/adb/ffmpeg
 cp -f "$home/vcam_payload/vcam_boot.sh" /data/adb/service.d/vcam_boot.sh
 chmod 0755 /data/adb/vcam_feed /data/adb/service.d/vcam_boot.sh
-chown 0:0 /data/adb/vcam_feed /data/adb/service.d/vcam_boot.sh
+chown 0:0 /data/adb/vcam_feed /data/adb/ffmpeg /data/adb/service.d/vcam_boot.sh 2>/dev/null || true
+else
+ui_print "  (/data unmounted after wipe - kernel flashed cleanly)"
+fi
 AK3VCAM
     fi
 

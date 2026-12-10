@@ -94,6 +94,43 @@ static void vcam_isp_copy(u8 *dst, const u8 *src, u32 w, u32 h,
 	}
 }
 
+
+static void vcam_scale_crop_nv12(const u8 *src, u32 sw, u32 sh,
+                                 u8 *dst, u32 dw, u32 dh, u32 ctr)
+{
+    u32 cw = sw, ch = sh, ox = 0, oy = 0, x, y;
+    s32 ae_drift = (s32)((ctr >> 3) & 3) - 1;
+    if ((u64)sw * dh > (u64)dw * sh) {
+        cw = (u32)(((u64)sh * dw) / dh) & ~1U;
+        ox = ((sw - cw) / 2) & ~1U;
+    } else if ((u64)sw * dh < (u64)dw * sh) {
+        ch = (u32)(((u64)sw * dh) / dw) & ~1U;
+        oy = ((sh - ch) / 2) & ~1U;
+    }
+    for (y = 0; y < dh; y++) {
+        u32 sy = oy + (y * ch) / dh;
+        const u8 *srow = src + sy * sw;
+        u8 *drow = dst + y * dw;
+        for (x = 0; x < dw; x++) {
+            u32 sx = ox + (x * cw) / dw;
+            s32 v = (s32)srow[sx] + ae_drift;
+            if (v < 16) v = 16;
+            if (v > 235) v = 235;
+            drow[x] = (u8)v;
+        }
+    }
+    for (y = 0; y < dh / 2; y++) {
+        u32 sy = (oy / 2) + (y * (ch / 2)) / (dh / 2);
+        const u8 *suv = src + sw * sh + sy * sw;
+        u8 *duv = dst + dw * dh + y * dw;
+        for (x = 0; x < dw; x += 2) {
+            u32 sx = (ox + (x * cw) / dw) & ~1U;
+            duv[x] = suv[sx];
+            duv[x + 1] = suv[sx + 1];
+        }
+    }
+}
+
 void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb,
 			 struct v4l2_buffer *b)
 {
@@ -200,7 +237,26 @@ static ssize_t vcam_write(struct file *f, const char __user *buf,
 	return count;
 }
 
+
+static u32 vcam_req_w = 1280;
+static u32 vcam_req_h = 960;
+static u32 vcam_frame_ctr = 0;
+
+static ssize_t vcam_dev_read(struct file *f, char __user *ubuf,
+                             size_t len, loff_t *off)
+{
+    char msg[64];
+    int n;
+    if (*off > 0) return 0;
+    n = scnprintf(msg, sizeof(msg), "%u %u\n", vcam_req_w, vcam_req_h);
+    if (len < (size_t)n) return -EINVAL;
+    if (copy_to_user(ubuf, msg, n)) return -EFAULT;
+    *off += n;
+    return n;
+}
+
 static const struct file_operations vcam_fops = {
+    .read = vcam_dev_read,
 	.owner = THIS_MODULE,
 	.write = vcam_write,
 	.llseek = noop_llseek,
