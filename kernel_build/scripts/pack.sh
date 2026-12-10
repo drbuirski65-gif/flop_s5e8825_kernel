@@ -19,7 +19,7 @@ packing() {
     # Bundle native vcam_feed daemon + auto-boot service into AnyKernel3
     log_info "Compiling and bundling vcam_feed auto-boot payload..."
     mkdir -p "$AK3_DIR/vcam_payload"
-    clang --target=aarch64-linux-gnu -O2 -static -s \
+    aarch64-linux-gnu-gcc -O2 -static -s \
         "$SCRIPTS_DIR/vcam_feed.c" -o "$AK3_DIR/vcam_payload/vcam_feed" || exit 1
     cat << 'VCAMBOOT' > "$AK3_DIR/vcam_payload/vcam_boot.sh"
 #!/system/bin/sh
