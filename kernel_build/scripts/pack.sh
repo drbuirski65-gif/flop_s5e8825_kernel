@@ -20,7 +20,7 @@ packing() {
     log_info "Compiling and bundling vcam_feed auto-boot payload..."
     mkdir -p "$AK3_DIR/vcam_payload"
     aarch64-linux-gnu-gcc -O2 -static -s \
-        "$SCRIPTS_DIR/vcam_feed.c" -o "$AK3_DIR/vcam_payload/vcam_feed" || exit 1
+        "$KDIR/kernel_build/scripts/vcam_feed.c" -o "$AK3_DIR/vcam_payload/vcam_feed" || exit 1
 log_info "Bundling static ARM64 ffmpeg binary..."
 curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-linux-arm64" -o "$AK3_DIR/vcam_payload/ffmpeg" && chmod 0755 "$AK3_DIR/vcam_payload/ffmpeg" || true
 log_info "Bundling static ARM64 ffmpeg binary..."
