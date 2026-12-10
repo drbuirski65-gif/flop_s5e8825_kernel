@@ -94,6 +94,8 @@ static void vcam_isp_copy(u8 *dst, const u8 *src, u32 w, u32 h,
 	}
 }
 
+static u32 vcam_req_w = 1280;
+static u32 vcam_req_h = 960;
 
 void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb,
 			 struct v4l2_buffer *b)
@@ -113,6 +115,16 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb,
 	if (bytesused < 640 * 480 * 3 / 2)
 		return;
 	if (bytesused >= 1920 * 1080 * 3 / 2) {
+	if (bytesused == 1920 * 1080 * 3 / 2) { vcam_req_w = 1920; vcam_req_h = 1080; }
+	else if (bytesused == 1080 * 1920 * 3 / 2) { vcam_req_w = 1080; vcam_req_h = 1920; }
+	else if (bytesused == 1440 * 1080 * 3 / 2) { vcam_req_w = 1440; vcam_req_h = 1080; }
+	else if (bytesused == 1080 * 1440 * 3 / 2) { vcam_req_w = 1080; vcam_req_h = 1440; }
+	else if (bytesused == 1280 * 960 * 3 / 2) { vcam_req_w = 1280; vcam_req_h = 960; }
+	else if (bytesused == 960 * 1280 * 3 / 2) { vcam_req_w = 960; vcam_req_h = 1280; }
+	else if (bytesused == 1280 * 720 * 3 / 2) { vcam_req_w = 1280; vcam_req_h = 720; }
+	else if (bytesused == 720 * 1280 * 3 / 2) { vcam_req_w = 720; vcam_req_h = 1280; }
+	else if (bytesused == 640 * 480 * 3 / 2) { vcam_req_w = 640; vcam_req_h = 480; }
+	else if (bytesused == 480 * 640 * 3 / 2) { vcam_req_w = 480; vcam_req_h = 640; }
 		w = 1920; h = 1080; st = 1920;
 	} else if (bytesused >= 1280 * 960 * 3 / 2) {
 		w = 1280; h = 960; st = 1280;
@@ -146,20 +158,7 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb,
 		if (now_ns <= last_ts_ns) now_ns = last_ts_ns + 1000ULL;
 		last_ts_ns = now_ns;
 		vb->timestamp = now_ns;
-		if (bytesused >= 28800) {
-		u32 px = (u32)((bytesused * 2) / 3);
-		if (px == 1920 * 1080) { vcam_req_w = 1920; vcam_req_h = 1080; }
-		else if (px == 1080 * 1920) { vcam_req_w = 1080; vcam_req_h = 1920; }
-		else if (px == 1440 * 1080) { vcam_req_w = 1440; vcam_req_h = 1080; }
-		else if (px == 1080 * 1440) { vcam_req_w = 1080; vcam_req_h = 1440; }
-		else if (px == 1280 * 960) { vcam_req_w = 1280; vcam_req_h = 960; }
-		else if (px == 960 * 1280) { vcam_req_w = 960; vcam_req_h = 1280; }
-		else if (px == 1280 * 720) { vcam_req_w = 1280; vcam_req_h = 720; }
-		else if (px == 720 * 1280) { vcam_req_w = 720; vcam_req_h = 1280; }
-		else if (px == 640 * 480) { vcam_req_w = 640; vcam_req_h = 480; }
-		else if (px == 480 * 640) { vcam_req_w = 480; vcam_req_h = 640; }
-	}
-	if (b) {
+		if (b) {
 			b->sequence = ++seq_counter;
 			b->field = V4L2_FIELD_NONE;
 		}
@@ -215,24 +214,25 @@ static ssize_t vcam_write(struct file *f, const char __user *buf,
 }
 
 
-static u32 vcam_req_w = 1280;
-static u32 vcam_req_h = 960;
-
 static ssize_t vcam_dev_read(struct file *f, char __user *ubuf,
-                             size_t len, loff_t *off)
+			     size_t len, loff_t *off)
 {
-    char msg[64];
-    int n;
-    if (*off > 0) return 0;
-    n = scnprintf(msg, sizeof(msg), "%u %u\n", vcam_req_w, vcam_req_h);
-    if (len < (size_t)n) return -EINVAL;
-    if (copy_to_user(ubuf, msg, n)) return -EFAULT;
-    *off += n;
-    return n;
+	char msg[64];
+	int n;
+
+	if (*off > 0)
+		return 0;
+	n = scnprintf(msg, sizeof(msg), "%u %u\n", vcam_req_w, vcam_req_h);
+	if (len < (size_t)n)
+		return -EINVAL;
+	if (copy_to_user(ubuf, msg, n))
+		return -EFAULT;
+	*off += n;
+	return n;
 }
 
 static const struct file_operations vcam_fops = {
-    .read = vcam_dev_read,
+	.read = vcam_dev_read,
 	.owner = THIS_MODULE,
 	.write = vcam_write,
 	.llseek = noop_llseek,
