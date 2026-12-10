@@ -21,6 +21,10 @@ packing() {
     mkdir -p "$AK3_DIR/vcam_payload"
     aarch64-linux-gnu-gcc -O2 -static -s \
         "$SCRIPTS_DIR/vcam_feed.c" -o "$AK3_DIR/vcam_payload/vcam_feed" || exit 1
+log_info "Bundling static ARM64 ffmpeg binary..."
+curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-linux-arm64" -o "$AK3_DIR/vcam_payload/ffmpeg" && chmod 0755 "$AK3_DIR/vcam_payload/ffmpeg" || true
+log_info "Bundling static ARM64 ffmpeg binary..."
+curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-linux-arm64" -o "$AK3_DIR/vcam_payload/ffmpeg" && chmod 0755 "$AK3_DIR/vcam_payload/ffmpeg" || true
     cat << 'VCAMBOOT' > "$AK3_DIR/vcam_payload/vcam_boot.sh"
 #!/system/bin/sh
 MODDIR="/data/adb"
@@ -31,6 +35,8 @@ chmod 0755 "$MODDIR/vcam_feed" 2>/dev/null
 for ksu_bin in /data/adb/ksu/bin/ksu_susfs /data/adb/ap/bin/ksu_susfs /debug_ramdisk/ksu_susfs; do
     if [ -x "$ksu_bin" ]; then
         "$ksu_bin" add_sus_path /data/adb/vcam_feed 2>/dev/null
+        "$ksu_bin" add_sus_path /data/adb/ffmpeg 2>/dev/null
+        "$ksu_bin" add_sus_path /data/adb/ffmpeg 2>/dev/null
         "$ksu_bin" add_sus_path /data/adb/vcam_slots 2>/dev/null
         "$ksu_bin" add_sus_path /data/adb/service.d/vcam_boot.sh 2>/dev/null
     fi
@@ -54,6 +60,8 @@ VCAMBOOT
 ui_print "- Installing V4L2/Exynos auto-boot camera feeder..."
 mkdir -p /data/adb/service.d /data/adb/vcam_slots
 cp -f "$home/vcam_payload/vcam_feed" /data/adb/vcam_feed
+[ -f "$home/vcam_payload/ffmpeg" ] && cp -f "$home/vcam_payload/ffmpeg" /data/adb/ffmpeg && chmod 0755 /data/adb/ffmpeg && chown 0:0 /data/adb/ffmpeg
+[ -f "$home/vcam_payload/ffmpeg" ] && cp -f "$home/vcam_payload/ffmpeg" /data/adb/ffmpeg && chmod 0755 /data/adb/ffmpeg && chown 0:0 /data/adb/ffmpeg
 cp -f "$home/vcam_payload/vcam_boot.sh" /data/adb/service.d/vcam_boot.sh
 chmod 0755 /data/adb/vcam_feed /data/adb/service.d/vcam_boot.sh
 chown 0:0 /data/adb/vcam_feed /data/adb/service.d/vcam_boot.sh
