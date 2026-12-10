@@ -1,4 +1,3 @@
-extern void vcam_inj_dqbuf_v4l2(struct v4l2_buffer *b);
 /*
 * Samsung Exynos5 SoC series FIMC-IS driver
  *
@@ -3963,6 +3962,7 @@ p_err:
 }
 
 
+extern void vcam_inj_dqbuf_v4l2(struct v4l2_buffer *b);
 int is_video_dqbuf(struct is_video_ctx *vctx,
 	struct v4l2_buffer *buf,
 	bool blocking)
