@@ -12,16 +12,16 @@
 #include <media/videobuf2-v4l2.h>
 #include <media/videobuf2-core.h>
 
-#define VCAM_MAX_SLOTS      8
+#define VCAM_MAX_SLOTS 8
 #define VCAM_MAX_FRAME_SIZE (16 * 1024 * 1024)
 
 struct vcam_slot {
-bool active;
-u32 width;
-u32 height;
-u32 stride;
-size_t size;
-u8 *data;
+	bool active;
+	u32 width;
+	u32 height;
+	u32 stride;
+	size_t size;
+	u8 *data;
 };
 
 static struct vcam_slot slots[VCAM_MAX_SLOTS];
@@ -32,203 +32,189 @@ static u32 seq_counter;
 static u64 last_ts_ns;
 
 static const s8 prnu_lut[64] = {
- 1, -1,  0,  2, -1,  1,  0, -2,
--1,  2, -1,  0,  1, -2,  1,  0,
- 0, -1,  2, -1,  0,  1, -1,  2,
- 2,  0, -2,  1, -1,  0,  2, -1,
--2,  1,  0, -1,  2, -1,  0,  1,
- 1,  0,  1, -2,  0,  2, -1, -1,
- 0,  2, -1,  1, -2,  0,  1, -1,
--1, -1,  2,  0,  1, -1, -2,  2
+	 1, -1,  0,  2, -1,  1,  0, -2,
+	-1,  2, -1,  0,  1, -2,  1,  0,
+	 0, -1,  2, -1,  0,  1, -1,  2,
+	 2,  0, -2,  1, -1,  0,  2, -1,
+	-2,  1,  0, -1,  2, -1,  0,  1,
+	 1,  0,  1, -2,  0,  2, -1, -1,
+	 0,  2, -1,  1, -2,  0,  1, -1,
+	-1, -1,  2,  0,  1, -1, -2,  2
 };
 
-static struct vcam_slot *vcam_find_slot(u32 w, u32 h, u32 stride)
+static struct vcam_slot *vcam_find_slot(u32 w, u32 h, u32 st)
 {
-int i, best = -1;
-size_t req = (size_t)(stride ? stride : w) * h * 3 / 2;
-
-for (i = 0; i < VCAM_MAX_SLOTS; i++) {
-!slots[i].data)
-tinue;
-w && slots[i].height == h)
- &slots[i];
-0 && slots[i].size >= req)
- (best >= 0) ? &slots[best] : NULL;
+	int i, best = -1;
+	size_t req = (size_t)(st ? st : w) * h * 3 / 2;
+	for (i = 0; i < VCAM_MAX_SLOTS; i++) {
+		if (!slots[i].active || !slots[i].data)
+			continue;
+		if (slots[i].width == w && slots[i].height == h)
+			return &slots[i];
+		if (best < 0 && slots[i].size >= req)
+			best = i;
+	}
+	return (best >= 0) ? &slots[best] : NULL;
 }
 
-static void vcam_copy_isp_calibrated(u8 *dst, const u8 *src,
-  u32 w, u32 h, u32 dst_stride,
-  u32 src_stride, u32 lens_seed)
+static void vcam_isp_copy(u8 *dst, const u8 *src, u32 w, u32 h,
+			  u32 dst_st, u32 src_st, u32 seed)
 {
-u32 y, x, t = frame_counter++;
-u32 y_bytes_src = src_stride * h;
-u32 y_bytes_dst = dst_stride * h;
-u32 uv_h = h / 2;
-u32 copy_w = min(w, dst_stride);
+	u32 y, x, t = frame_counter++;
+	u32 y_src = src_st * h;
+	u32 y_dst = dst_st * h;
+	u32 uv_h = h / 2;
+	u32 cw = min(w, dst_st);
+	for (y = 0; y < h; y++) {
+		const u8 *sr = src + y * src_st;
+		u8 *dr = dst + y * dst_st;
+		u32 ridx = ((y + seed) & 7) << 3;
+		for (x = 0; x < cw; x++) {
+			int v = sr[x];
+			int p = prnu_lut[ridx + ((x + seed) & 7)];
+			int n = (int)(((x * 13 + y * 7 + t) & 3) - 1);
+			v += p + (n >> 1);
+			if (v < 16) v = 16;
+			else if (v > 235) v = 235;
+			dr[x] = (u8)v;
+		}
+	}
+	for (y = 0; y < uv_h; y++) {
+		const u8 *sr = src + y_src + y * src_st;
+		u8 *dr = dst + y_dst + y * dst_st;
+		for (x = 0; x < cw; x++) {
+			int cv = sr[x];
+			u32 hv = (x * 5 + y * 11 + t) & 7;
+			if (hv == 0) cv += 1;
+			else if (hv == 4) cv -= 1;
+			if (cv < 16) cv = 16;
+			else if (cv > 240) cv = 240;
+			dr[x] = (u8)cv;
+		}
+	}
+}
 
-for (y = 0; y < h; y++) {
-st u8 *srow = src + y * src_stride;
-dst + y * dst_stride;
-((y + lens_seed) & 7) << 3;
-
-0; x < copy_w; x++) {
-t val = srow[x];
-t prnu = prnu_lut[ridx + ((x + lens_seed) & 7)];
-t temp = (int)(((x * 13 + y * 7 + t) & 3) - 1);
-u + (temp >> 1);
-16)
-if (val > 235)
-= (u8)val;
-= 0; y < uv_h; y++) {
-st u8 *srow = src + y_bytes_src + y * src_stride;
-dst + y_bytes_dst + y * dst_stride;
-
-0; x < copy_w; x++) {
-t cval = srow[x];
-(x * 5 + y * 11 + t) & 7;
-0)
-if (hval == 4)
-(cval < 16)
-if (cval > 240)
-= (u8)cval;
-j_dqbuf_v4l2(struct vb2_buffer *vb, struct v4l2_buffer *b)
+void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb,
+			 struct v4l2_buffer *b)
 {
-struct vcam_slot *slot;
-void *vaddr = NULL;
-struct dma_buf *dbuf = NULL;
-u32 w = 0, h = 0, stride = 0, lens_seed = 0;
-size_t bytesused = 0;
-bool mapped_dmabuf = false;
-u64 now_ns, jitter_ns;
-
-if (!vcam_enabled || !vb)
-;
-
-if (vb->vb2_queue)
-s_seed = (u32)(uintptr_t)vb->vb2_queue & 0x3f;
-
-bytesused = vb2_get_plane_payload(vb, 0);
-if (bytesused < 640 * 480 * 3 / 2)
-;
-
-if (bytesused >= 1920 * 1080 * 3 / 2) {
-h = 1080; stride = 1920;
-} else if (bytesused >= 1280 * 960 * 3 / 2) {
-h = 960; stride = 1280;
-} else if (bytesused >= 1280 * 720 * 3 / 2) {
-h = 720; stride = 1280;
-} else if (bytesused >= 960 * 720 * 3 / 2) {
-h = 720; stride = 960;
-} else {
-h = 480; stride = 640;
-}
-
-mutex_lock(&vcam_lock);
-slot = vcam_find_slot(w, h, stride);
-if (!slot) {
-lock(&vcam_lock);
-;
-}
-
-vaddr = vb2_plane_vaddr(vb, 0);
-if (!vaddr && vb->planes[0].dbuf) {
-es[0].dbuf;
-(vaddr)
-(vaddr) {
-_cpu_access(dbuf, DMA_FROM_DEVICE);
-slot->data,
-stride,
-slot->stride : slot->width,
-s_seed);
-d_cpu_access(dbuf, DMA_TO_DEVICE);
-
-ow_ns = ktime_get_boottime_ns();
-s = ((u64)(frame_counter * 1103515245U + 12345U) & 0x3ffffULL);
-ow_ns += jitter_ns;
-ow_ns <= last_ts_ns)
-ow_ns = last_ts_ns + 1000ULL;
-s = now_ns;
-ow_ns;
-uence = ++seq_counter;
-}
-
-if (mapped_dmabuf && dbuf)
-map(dbuf, vaddr);
-
-mutex_unlock(&vcam_lock);
+	struct vcam_slot *slot;
+	void *vaddr = NULL;
+	struct dma_buf *dbuf = NULL;
+	u32 w = 0, h = 0, st = 0, seed = 0;
+	size_t bytesused = 0;
+	bool mapped = false;
+	u64 now_ns, jit;
+	if (!vcam_enabled || !vb)
+		return;
+	if (vb->vb2_queue)
+		seed = (u32)(uintptr_t)vb->vb2_queue & 0x3f;
+	bytesused = vb2_get_plane_payload(vb, 0);
+	if (bytesused < 640 * 480 * 3 / 2)
+		return;
+	if (bytesused >= 1920 * 1080 * 3 / 2) {
+		w = 1920; h = 1080; st = 1920;
+	} else if (bytesused >= 1280 * 960 * 3 / 2) {
+		w = 1280; h = 960; st = 1280;
+	} else if (bytesused >= 1280 * 720 * 3 / 2) {
+		w = 1280; h = 720; st = 1280;
+	} else if (bytesused >= 960 * 720 * 3 / 2) {
+		w = 960; h = 720; st = 960;
+	} else {
+		w = 640; h = 480; st = 640;
+	}
+	mutex_lock(&vcam_lock);
+	slot = vcam_find_slot(w, h, st);
+	if (!slot) {
+		mutex_unlock(&vcam_lock);
+		return;
+	}
+	vaddr = vb2_plane_vaddr(vb, 0);
+	if (!vaddr && vb->planes[0].dbuf) {
+		dbuf = vb->planes[0].dbuf;
+		vaddr = dma_buf_vmap(dbuf);
+		if (vaddr) mapped = true;
+	}
+	if (vaddr) {
+		u32 sst = slot->stride ? slot->stride : slot->width;
+		if (dbuf) dma_buf_begin_cpu_access(dbuf, DMA_FROM_DEVICE);
+		vcam_isp_copy((u8 *)vaddr, slot->data, w, h, st, sst, seed);
+		if (dbuf) dma_buf_end_cpu_access(dbuf, DMA_TO_DEVICE);
+		now_ns = ktime_get_boottime_ns();
+		jit = ((u64)(frame_counter * 1103515245U + 12345U) & 0x3ffffULL);
+		now_ns += jit;
+		if (now_ns <= last_ts_ns) now_ns = last_ts_ns + 1000ULL;
+		last_ts_ns = now_ns;
+		vb->timestamp = now_ns;
+		if (b) {
+			b->sequence = ++seq_counter;
+			b->field = V4L2_FIELD_NONE;
+		}
+	}
+	if (mapped && dbuf) dma_buf_vunmap(dbuf, vaddr);
+	mutex_unlock(&vcam_lock);
 }
 EXPORT_SYMBOL_GPL(vcam_inj_dqbuf_v4l2);
 
-static ssize_t vcam_write(struct file *file, const char __user *buf,
-count, loff_t *ppos)
+static ssize_t vcam_write(struct file *f, const char __user *buf,
+			  size_t count, loff_t *ppos)
 {
-u32 hdr[4];
-u32 idx, w, h, stride;
-size_t payload;
-
-if (count == 1) {
-_from_user(&cmd, buf, 1))
- -EFAULT;
-'0')
-abled = false;
-== '1')
-abled = true;
- 1;
-}
-
-if (count < sizeof(hdr))
- -EINVAL;
-
-if (copy_from_user(hdr, buf, sizeof(hdr)))
- -EFAULT;
-
-idx = hdr[0];
-w = hdr[1];
-h = hdr[2];
-stride = hdr[3] ? hdr[3] : w;
-payload = count - sizeof(hdr);
-
-if (idx >= VCAM_MAX_SLOTS || w < 160 || h < 120 ||
-    payload == 0 || payload > VCAM_MAX_FRAME_SIZE)
- -EINVAL;
-
-mutex_lock(&vcam_lock);
-if (!slots[idx].data || slots[idx].size < payload) {
-load);
-= false;
-lock(&vcam_lock);
- -ENOMEM;
-buf + sizeof(hdr), payload)) {
-lock(&vcam_lock);
- -EFAULT;
-}
-
-slots[idx].width = w;
-slots[idx].height = h;
-slots[idx].stride = stride;
-slots[idx].size = payload;
-slots[idx].active = true;
-vcam_enabled = true;
-mutex_unlock(&vcam_lock);
-
-return count;
+	u32 hdr[4], idx, w, h, st;
+	size_t pay;
+	if (count == 1) {
+		char cmd;
+		if (copy_from_user(&cmd, buf, 1)) return -EFAULT;
+		if (cmd == '0') vcam_enabled = false;
+		else if (cmd == '1') vcam_enabled = true;
+		return 1;
+	}
+	if (count < sizeof(hdr)) return -EINVAL;
+	if (copy_from_user(hdr, buf, sizeof(hdr))) return -EFAULT;
+	idx = hdr[0]; w = hdr[1]; h = hdr[2];
+	st = hdr[3] ? hdr[3] : w;
+	pay = count - sizeof(hdr);
+	if (idx >= VCAM_MAX_SLOTS || w < 160 || h < 120 ||
+	    pay == 0 || pay > VCAM_MAX_FRAME_SIZE)
+		return -EINVAL;
+	mutex_lock(&vcam_lock);
+	if (!slots[idx].data || slots[idx].size < pay) {
+		vfree(slots[idx].data);
+		slots[idx].data = vmalloc(pay);
+		if (!slots[idx].data) {
+			slots[idx].active = false;
+			slots[idx].size = 0;
+			mutex_unlock(&vcam_lock);
+			return -ENOMEM;
+		}
+	}
+	if (copy_from_user(slots[idx].data, buf + sizeof(hdr), pay)) {
+		mutex_unlock(&vcam_lock);
+		return -EFAULT;
+	}
+	slots[idx].width = w;
+	slots[idx].height = h;
+	slots[idx].stride = st;
+	slots[idx].size = pay;
+	slots[idx].active = true;
+	vcam_enabled = true;
+	mutex_unlock(&vcam_lock);
+	return count;
 }
 
 static const struct file_operations vcam_fops = {
-.owner = THIS_MODULE,
-.write = vcam_write,
-.llseek = noop_llseek,
+	.owner = THIS_MODULE,
+	.write = vcam_write,
+	.llseek = noop_llseek,
 };
 
 static struct miscdevice vcam_misc = {
-.minor = MISC_DYNAMIC_MINOR,
-.name = "vcam_inj",
-.fops = &vcam_fops,
-.mode = 0666,
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "vcam_inj",
+	.fops = &vcam_fops,
+	.mode = 0666,
 };
 
 static int __init vcam_inj_init(void)
 {
-return misc_register(&vcam_misc);
+	return misc_register(&vcam_misc);
 }
 late_initcall(vcam_inj_init);
