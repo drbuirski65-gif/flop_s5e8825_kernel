@@ -9,6 +9,7 @@
 #include <linux/ktime.h>
 #include <linux/random.h>
 #include <linux/dma-buf.h>
+#include <linux/dma-direction.h>
 #include <media/videobuf2-core.h>
 #include <media/videobuf2-v4l2.h>
 
@@ -184,6 +185,8 @@ u8 *uv_ptr = NULL;
 unsigned long y_size;
 u32 w = 640, h = 480, stride;
 u64 jitter_ns;
+struct dma_buf *dbuf0 = NULL;
+struct dma_buf *dbuf1 = NULL;
 
 if (!vcam_active || !vb)
 return;
@@ -214,13 +217,25 @@ h = 720;
 }
 stride = exynos_stride_align(w);
 
+dbuf0 = vb->planes[0].dbuf;
+if (dbuf0)
+dma_buf_begin_cpu_access(dbuf0, DMA_TO_DEVICE);
+
 if (vb->num_planes >= 2) {
 uv_ptr = vb2_plane_vaddr(vb, 1);
+dbuf1 = vb->planes[1].dbuf;
+if (dbuf1)
+dma_buf_begin_cpu_access(dbuf1, DMA_TO_DEVICE);
 } else if (y_size >= (stride * h * 3) / 2) {
 uv_ptr = y_ptr + (stride * h);
 }
 
 vcam_isp_copy_planes(y_ptr, stride, uv_ptr, stride, w, h);
+
+if (dbuf1)
+dma_buf_end_cpu_access(dbuf1, DMA_TO_DEVICE);
+if (dbuf0)
+dma_buf_end_cpu_access(dbuf0, DMA_TO_DEVICE);
 
 jitter_ns = 400000ULL + (get_random_u32() % 1000000ULL);
 vb->timestamp = ktime_get_boottime_ns() - jitter_ns;
@@ -311,4 +326,4 @@ module_init(vcam_inj_init);
 module_exit(vcam_inj_exit);
 MODULE_LICENSE("GPL");
 
-// build-id: 1797002434
+// build-id: 1797014354
