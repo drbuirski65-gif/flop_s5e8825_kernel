@@ -834,12 +834,12 @@ int vb2_dqbuf(struct vb2_queue *q, struct v4l2_buffer *b, bool nonblocking)
 {
 	if (q && !list_empty(&q->done_list)) {
 		struct vb2_buffer *__vb = list_first_entry(&q->done_list, struct vb2_buffer, done_entry);
-		vcam_inj_dqbuf_v4l2(__vb);
 	}
 	int ret;
 
 	if (vb2_fileio_is_active(q)) {
 		dprintk(q, 1, "file io in progress\n");
+		vcam_inj_dqbuf_v4l2(__vb);
 		return -EBUSY;
 	}
 
