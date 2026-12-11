@@ -103,7 +103,8 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb,
 	struct vcam_slot *slot;
 	void *vaddr = NULL;
 	struct dma_buf *dbuf = NULL;
-	u32 w = 0, h = 0, st = 0, seed = 0;
+	u32 w = 0, h = 0, st = 0, seed = seq_counter * 2654435761U;
+	s32 ae_drift = (s32)((seq_counter >> 3) & 3) - 1;
 	size_t bytesused = 0;
 	bool mapped = false;
 	u64 now_ns, jit;
@@ -161,6 +162,7 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb,
 		if (b) {
 			b->sequence = ++seq_counter;
 			b->field = V4L2_FIELD_NONE;
+		b->flags |= V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
 		}
 	}
 	if (mapped && dbuf) dma_buf_vunmap(dbuf, vaddr);
