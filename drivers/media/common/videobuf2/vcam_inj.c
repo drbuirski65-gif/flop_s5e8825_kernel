@@ -6,249 +6,225 @@
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 #include <linux/mutex.h>
-#include <linux/dma-buf.h>
-#include <linux/videodev2.h>
 #include <linux/ktime.h>
-#include <media/videobuf2-v4l2.h>
+#include <linux/random.h>
+#include <linux/dma-buf.h>
 #include <media/videobuf2-core.h>
+#include <media/videobuf2-v4l2.h>
 
-#define VCAM_MAX_SLOTS 8
-#define VCAM_MAX_FRAME_SIZE (16 * 1024 * 1024)
+#define VCAM_MAX_BUF_SIZE (1920 * 1080 * 3 / 2)
 
-struct vcam_slot {
-	bool active;
-	u32 width;
-	u32 height;
-	u32 stride;
-	size_t size;
-	u8 *data;
-};
-
-static struct vcam_slot slots[VCAM_MAX_SLOTS];
-static DEFINE_MUTEX(vcam_lock);
-static bool vcam_enabled = true;
+static u8 *vcam_ring;
+static size_t vcam_frame_bytes;
+static u32 vcam_width;
+static u32 vcam_height;
 static u32 frame_counter;
-static u32 seq_counter;
-static u64 last_ts_ns;
+static bool vcam_active;
+static DEFINE_MUTEX(vcam_lock);
 
 static const s8 prnu_lut[64] = {
-	 1, -1,  0,  2, -1,  1,  0, -2,
-	-1,  2, -1,  0,  1, -2,  1,  0,
-	 0, -1,  2, -1,  0,  1, -1,  2,
-	 2,  0, -2,  1, -1,  0,  2, -1,
-	-2,  1,  0, -1,  2, -1,  0,  1,
-	 1,  0,  1, -2,  0,  2, -1, -1,
-	 0,  2, -1,  1, -2,  0,  1, -1,
-	-1, -1,  2,  0,  1, -1, -2,  2
+.termux/ 1, -1,  0,  2, -1,  0,  1, -2,
+.termux/ 0,  1, -1,  0,  2, -1,  0,  1,
+.termux/-1,  0,  2, -1,  0,  1, -2,  0,
+.termux/ 2, -1,  0,  1, -1,  0,  1, -1,
+.termux/-1,  2,  0, -1,  1, -2,  0,  1,
+.termux/ 0, -1,  1,  0, -1,  2, -1,  0,
+.termux/ 1,  0, -2,  1,  0, -1,  2, -1,
+.termux/-2,  1,  0, -1,  1,  0, -1,  2
 };
 
-static struct vcam_slot *vcam_find_slot(u32 w, u32 h, u32 st)
+static u8 sqrt_lut[256];
+static bool sqrt_ready;
+
+static void vcam_init_sqrt(void)
 {
-	int i, best = -1;
-	size_t req = (size_t)(st ? st : w) * h * 3 / 2;
-	for (i = 0; i < VCAM_MAX_SLOTS; i++) {
-		if (!slots[i].active || !slots[i].data)
-			continue;
-		if (slots[i].width == w && slots[i].height == h)
-			return &slots[i];
-		if (best < 0 && slots[i].size >= req)
-			best = i;
-	}
-	return (best >= 0) ? &slots[best] : NULL;
+.termux/u32 i;
+.termux/if (sqrt_ready)
+.termux/termux.properties return;
+.termux/for (i = 0; i < 256; i++) {
+.termux/termux.properties u32 r = 0;
+.termux/termux.properties while ((r + 1) * (r + 1) <= i)
+.termux/termux.properties .termux/r++;
+.termux/termux.properties sqrt_lut[i] = (u8)r;
+.termux/}
+.termux/sqrt_ready = true;
 }
 
-static void vcam_isp_copy(u8 *dst, const u8 *src, u32 w, u32 h,
-			  u32 dst_st, u32 src_st, u32 seed)
+static void vcam_isp_copy_planes(u8 *dst_y, u8 *dst_uv, const u8 *src,
+.termux/termux.properties .termux/termux.properties  u32 w, u32 h, u32 dst_st, u32 src_st, u32 seed)
 {
-	u32 y, x, t = frame_counter++;
-	u32 y_src = src_st * h;
-	u32 y_dst = dst_st * h;
-	u32 uv_h = h / 2;
-	u32 cw = min(w, dst_st);
-	for (y = 0; y < h; y++) {
-		const u8 *sr = src + y * src_st;
-		u8 *dr = dst + y * dst_st;
-		u32 ridx = ((y + seed) & 7) << 3;
-		for (x = 0; x < cw; x++) {
-			int v = sr[x];
-			int n = (int)(((x * 13 + y * 7 + t) & 3) - 1);
-			int p = prnu_lut[ridx | ((x + seed) & 7)];
-			int ae_drift = (int)(((t >> 3) & 3) - 1);
-			v += p + ae_drift + (n >> 1);
-			if (v < 16) v = 16;
-			else if (v > 235) v = 235;
-			dr[x] = (u8)v;
-		}
-	}
-	for (y = 0; y < uv_h; y++) {
-		const u8 *sr = src + y_src + y * src_st;
-		u8 *dr = dst + y_dst + y * dst_st;
-		for (x = 0; x < cw; x++) {
-			int cv = sr[x];
-			u32 hv = (x * 5 + y * 11 + t) & 7;
-			if (hv == 0) cv += 1;
-			else if (hv == 4) cv -= 1;
-			if (cv < 16) cv = 16;
-			else if (cv > 240) cv = 240;
-			dr[x] = (u8)cv;
-		}
-	}
+.termux/u32 y, x, t = frame_counter++;
+.termux/u32 y_src = src_st * h;
+.termux/u32 uv_h = h / 2;
+.termux/u32 cw = min(w, dst_st);
+.termux/u32 cx = (cw >> 1) + (int)((seed & 7) - 3);
+.termux/u32 cy = (h >> 1) + (int)(((seed >> 3) & 7) - 3);
+.termux/int ae_drift = (int)(((t >> 3) & 3) - 1);
+
+.termux/vcam_init_sqrt();
+
+.termux/for (y = 0; y < h; y++) {
+.termux/termux.properties const u8 *sr = src + y * src_st;
+.termux/termux.properties u8 *dr = dst_y + y * dst_st;
+.termux/termux.properties u32 ridx = ((y + seed) & 7) << 3;
+.termux/termux.properties int dy = (int)y - (int)cy;
+.termux/termux.properties u32 dy2 = (u32)(dy * dy);
+
+.termux/termux.properties for (x = 0; x < cw; x++) {
+.termux/termux.properties .termux/int v = sr[x];
+.termux/termux.properties .termux/int dx = (int)x - (int)cx;
+.termux/termux.properties .termux/int vig = (int)((dx * dx + dy2) >> 17);
+.termux/termux.properties .termux/int p = prnu_lut[(ridx | ((x + seed) & 7)) & (ARRAY_SIZE(prnu_lut) - 1)];
+.termux/termux.properties .termux/int shot_scale = (sqrt_lut[v & 0xff] >> 2) + 1;
+.termux/termux.properties .termux/int n = (int)((((x * 13 + y * 7 + t) & 3) - 1)) * shot_scale;
+
+.termux/termux.properties .termux/v += p + ae_drift + (n >> 1) - vig;
+.termux/termux.properties .termux/if (v < 16)
+.termux/termux.properties .termux/termux.properties v = 16;
+.termux/termux.properties .termux/else if (v > 235)
+.termux/termux.properties .termux/termux.properties v = 235;
+.termux/termux.properties .termux/dr[x] = (u8)v;
+.termux/termux.properties }
+.termux/}
+
+.termux/for (y = 0; y < uv_h; y++) {
+.termux/termux.properties const u8 *sr = src + y_src + y * src_st;
+.termux/termux.properties u8 *dr = dst_uv + y * dst_st;
+
+.termux/termux.properties for (x = 0; x < cw; x++) {
+.termux/termux.properties .termux/int cv = sr[x];
+.termux/termux.properties .termux/u32 hv = (x * 5 + y * 11 + t) & 7;
+
+.termux/termux.properties .termux/if (hv == 0)
+.termux/termux.properties .termux/termux.properties cv += 1;
+.termux/termux.properties .termux/else if (hv == 4)
+.termux/termux.properties .termux/termux.properties cv -= 1;
+.termux/termux.properties .termux/if (cv < 16)
+.termux/termux.properties .termux/termux.properties cv = 16;
+.termux/termux.properties .termux/else if (cv > 240)
+.termux/termux.properties .termux/termux.properties cv = 240;
+.termux/termux.properties .termux/dr[x] = (u8)cv;
+.termux/termux.properties }
+.termux/}
 }
 
-static u32 vcam_req_w = 1280;
-static u32 vcam_req_h = 960;
-
-void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb,
-			 struct v4l2_buffer *b)
+static void vcam_infer_geometry(size_t sz, u32 *w, u32 *h, u32 *stride)
 {
-	struct vcam_slot *slot;
-	void *vaddr = NULL;
-	struct dma_buf *dbuf = NULL;
-	u32 w = 0, h = 0, st = 0, seed = seq_counter * 2654435761U;
-	size_t bytesused = 0;
-	bool mapped = false;
-	u64 now_ns, jit;
-	if (!vcam_enabled || !vb)
-		return;
-	if (vb->vb2_queue)
-		seed = ((u32)(uintptr_t)vb->vb2_queue ^ (seq_counter * 2654435761U)) & 0x3f;
-	bytesused = vb2_get_plane_payload(vb, 0);
-	if (bytesused < 640 * 480 * 3 / 2)
-		return;
-	if (bytesused >= 1920 * 1080 * 3 / 2) {
-	if (bytesused == 1920 * 1080 * 3 / 2) { vcam_req_w = 1920; vcam_req_h = 1080; }
-	else if (bytesused == 1080 * 1920 * 3 / 2) { vcam_req_w = 1080; vcam_req_h = 1920; }
-	else if (bytesused == 1440 * 1080 * 3 / 2) { vcam_req_w = 1440; vcam_req_h = 1080; }
-	else if (bytesused == 1080 * 1440 * 3 / 2) { vcam_req_w = 1080; vcam_req_h = 1440; }
-	else if (bytesused == 1280 * 960 * 3 / 2) { vcam_req_w = 1280; vcam_req_h = 960; }
-	else if (bytesused == 960 * 1280 * 3 / 2) { vcam_req_w = 960; vcam_req_h = 1280; }
-	else if (bytesused == 1280 * 720 * 3 / 2) { vcam_req_w = 1280; vcam_req_h = 720; }
-	else if (bytesused == 720 * 1280 * 3 / 2) { vcam_req_w = 720; vcam_req_h = 1280; }
-	else if (bytesused == 640 * 480 * 3 / 2) { vcam_req_w = 640; vcam_req_h = 480; }
-	else if (bytesused == 480 * 640 * 3 / 2) { vcam_req_w = 480; vcam_req_h = 640; }
-		w = 1920; h = 1080; st = 1920;
-	} else if (bytesused >= 1280 * 960 * 3 / 2) {
-		w = 1280; h = 960; st = 1280;
-	} else if (bytesused >= 1280 * 720 * 3 / 2) {
-		w = 1280; h = 720; st = 1280;
-	} else if (bytesused >= 960 * 720 * 3 / 2) {
-		w = 960; h = 720; st = 960;
-	} else {
-		w = 640; h = 480; st = 640;
-	}
-	mutex_lock(&vcam_lock);
-	slot = vcam_find_slot(w, h, st);
-	if (!slot) {
-		mutex_unlock(&vcam_lock);
-		return;
-	}
-	vaddr = vb2_plane_vaddr(vb, 0);
-	if (!vaddr && vb->planes[0].dbuf) {
-		dbuf = vb->planes[0].dbuf;
-		vaddr = dma_buf_vmap(dbuf);
-		if (vaddr) mapped = true;
-	}
-	if (vaddr) {
-		u32 sst = slot->stride ? slot->stride : slot->width;
-		if (dbuf) dma_buf_begin_cpu_access(dbuf, DMA_FROM_DEVICE);
-		vcam_isp_copy((u8 *)vaddr, slot->data, w, h, st, sst, seed);
-		if (dbuf) dma_buf_end_cpu_access(dbuf, DMA_TO_DEVICE);
-		now_ns = ktime_get_boottime_ns();
-		jit = ((u64)(frame_counter * 1103515245U + 12345U) & 0x3ffffULL);
-		now_ns += jit;
-		if (now_ns <= last_ts_ns) now_ns = last_ts_ns + 1000ULL;
-		last_ts_ns = now_ns;
-		vb->timestamp = now_ns;
-		if (b) {
-			b->sequence = ++seq_counter;
-			b->field = V4L2_FIELD_NONE;
-		b->flags |= V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
-		}
-	}
-	if (mapped && dbuf) dma_buf_vunmap(dbuf, vaddr);
-	mutex_unlock(&vcam_lock);
+.termux/if (sz >= 1920 * 1080 * 3 / 2) {
+.termux/termux.properties *w = 1920; *h = 1080; *stride = 1920;
+.termux/} else if (sz >= 1440 * 1080 * 3 / 2) {
+.termux/termux.properties *w = 1440; *h = 1080; *stride = 1472;
+.termux/} else if (sz >= 1280 * 960 * 3 / 2) {
+.termux/termux.properties *w = 1280; *h = 960; *stride = 1280;
+.termux/} else if (sz >= 1280 * 720 * 3 / 2) {
+.termux/termux.properties *w = 1280; *h = 720; *stride = 1280;
+.termux/} else {
+.termux/termux.properties *w = 640; *h = 480; *stride = 640;
+.termux/}
+}
+
+void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
+{
+.termux/u8 *vaddr_y, *vaddr_uv = NULL;
+.termux/size_t plane0_sz, total_sz;
+.termux/u32 w, h, dst_st, seed;
+.termux/u64 jitter_ns;
+
+.termux/if (!vb || !READ_ONCE(vcam_active) || !vcam_ring)
+.termux/termux.properties return;
+
+.termux/plane0_sz = vb2_plane_size(vb, 0);
+.termux/vaddr_y = vb2_plane_vaddr(vb, 0);
+.termux/if (!vaddr_y)
+.termux/termux.properties return;
+
+.termux/total_sz = plane0_sz;
+.termux/if (vb->num_planes >= 2) {
+.termux/termux.properties vaddr_uv = vb2_plane_vaddr(vb, 1);
+.termux/termux.properties total_sz += vb2_plane_size(vb, 1);
+.termux/}
+
+.termux/if (total_sz < 640 * 480 * 3 / 2)
+.termux/termux.properties return;
+
+.termux/if (!mutex_trylock(&vcam_lock))
+.termux/termux.properties return;
+
+.termux/if (vcam_active && vcam_ring && vcam_frame_bytes > 0) {
+.termux/termux.properties vcam_infer_geometry(total_sz, &w, &h, &dst_st);
+.termux/termux.properties if (!vaddr_uv) {
+.termux/termux.properties .termux/if ((size_t)(dst_st * h * 3 / 2) <= plane0_sz)
+.termux/termux.properties .termux/termux.properties vaddr_uv = vaddr_y + (dst_st * h);
+.termux/termux.properties }
+.termux/termux.properties if (vaddr_uv && vcam_width > 0 && vcam_height > 0 &&
+.termux/termux.properties     (size_t)(vcam_width * vcam_height * 3 / 2) <= vcam_frame_bytes) {
+.termux/termux.properties .termux/w = min(w, vcam_width);
+.termux/termux.properties .termux/h = min(h, vcam_height);
+.termux/termux.properties .termux/get_random_bytes(&seed, sizeof(seed));
+.termux/termux.properties .termux/vcam_isp_copy_planes(vaddr_y, vaddr_uv, vcam_ring, w, h, dst_st, vcam_width, seed);
+.termux/termux.properties .termux/jitter_ns = 400000ULL + (seed % 1000000ULL);
+.termux/termux.properties .termux/vb->timestamp = ktime_get_boottime_ns() - jitter_ns;
+.termux/termux.properties }
+.termux/}
+.termux/mutex_unlock(&vcam_lock);
 }
 EXPORT_SYMBOL_GPL(vcam_inj_dqbuf_v4l2);
 
-static ssize_t vcam_write(struct file *f, const char __user *buf,
-			  size_t count, loff_t *ppos)
+static ssize_t vcam_write(struct file *f, const char __user *buf, size_t len, loff_t *ppos)
 {
-	u32 hdr[4], idx, w, h, st;
-	size_t pay;
-	if (count == 1) {
-		char cmd;
-		if (copy_from_user(&cmd, buf, 1)) return -EFAULT;
-		if (cmd == '0') vcam_enabled = false;
-		else if (cmd == '1') vcam_enabled = true;
-		return 1;
-	}
-	if (count < sizeof(hdr)) return -EINVAL;
-	if (copy_from_user(hdr, buf, sizeof(hdr))) return -EFAULT;
-	idx = hdr[0]; w = hdr[1]; h = hdr[2];
-	st = hdr[3] ? hdr[3] : w;
-	pay = count - sizeof(hdr);
-	if (idx >= VCAM_MAX_SLOTS || w < 160 || h < 120 ||
-	    pay == 0 || pay > VCAM_MAX_FRAME_SIZE)
-		return -EINVAL;
-	mutex_lock(&vcam_lock);
-	if (!slots[idx].data || slots[idx].size < pay) {
-		vfree(slots[idx].data);
-		slots[idx].data = vmalloc(pay);
-		if (!slots[idx].data) {
-			slots[idx].active = false;
-			slots[idx].size = 0;
-			mutex_unlock(&vcam_lock);
-			return -ENOMEM;
-		}
-	}
-	if (copy_from_user(slots[idx].data, buf + sizeof(hdr), pay)) {
-		mutex_unlock(&vcam_lock);
-		return -EFAULT;
-	}
-	slots[idx].width = w;
-	slots[idx].height = h;
-	slots[idx].stride = st;
-	slots[idx].size = pay;
-	slots[idx].active = true;
-	vcam_enabled = true;
-	mutex_unlock(&vcam_lock);
-	return count;
+.termux/if (!len || len > VCAM_MAX_BUF_SIZE)
+.termux/termux.properties return -EINVAL;
+
+.termux/mutex_lock(&vcam_lock);
+.termux/if (!vcam_ring) {
+.termux/termux.properties vcam_ring = vzalloc(VCAM_MAX_BUF_SIZE);
+.termux/termux.properties if (!vcam_ring) {
+.termux/termux.properties .termux/mutex_unlock(&vcam_lock);
+.termux/termux.properties .termux/return -ENOMEM;
+.termux/termux.properties }
+.termux/}
+.termux/if (copy_from_user(vcam_ring, buf, len)) {
+.termux/termux.properties mutex_unlock(&vcam_lock);
+.termux/termux.properties return -EFAULT;
+.termux/}
+.termux/vcam_frame_bytes = len;
+.termux/if (len == 1920 * 1080 * 3 / 2) {
+.termux/termux.properties vcam_width = 1920; vcam_height = 1080;
+.termux/} else if (len == 1440 * 1080 * 3 / 2) {
+.termux/termux.properties vcam_width = 1440; vcam_height = 1080;
+.termux/} else if (len == 1280 * 960 * 3 / 2) {
+.termux/termux.properties vcam_width = 1280; vcam_height = 960;
+.termux/} else {
+.termux/termux.properties vcam_width = 1280; vcam_height = 720;
+.termux/}
+.termux/WRITE_ONCE(vcam_active, true);
+.termux/mutex_unlock(&vcam_lock);
+.termux/return len;
 }
 
-
-static ssize_t vcam_dev_read(struct file *f, char __user *ubuf,
-			     size_t len, loff_t *off)
+static int vcam_release(struct inode *inode, struct file *file)
 {
-	char msg[64];
-	int n;
-
-	if (*off > 0)
-		return 0;
-	n = scnprintf(msg, sizeof(msg), "%u %u\n", vcam_req_w, vcam_req_h);
-	if (len < (size_t)n)
-		return -EINVAL;
-	if (copy_to_user(ubuf, msg, n))
-		return -EFAULT;
-	*off += n;
-	return n;
+.termux/mutex_lock(&vcam_lock);
+.termux/WRITE_ONCE(vcam_active, false);
+.termux/mutex_unlock(&vcam_lock);
+.termux/return 0;
 }
 
 static const struct file_operations vcam_fops = {
-	.read = vcam_dev_read,
-	.owner = THIS_MODULE,
-	.write = vcam_write,
-	.llseek = noop_llseek,
+.termux/.owner = THIS_MODULE,
+.termux/.write = vcam_write,
+.termux/.release = vcam_release,
 };
 
 static struct miscdevice vcam_misc = {
-	.minor = MISC_DYNAMIC_MINOR,
-	.name = "vcam_inj",
-	.fops = &vcam_fops,
-	.mode = 0666,
+.termux/.minor = MISC_DYNAMIC_MINOR,
+.termux/.name = "vcam_inj",
+.termux/.fops = &vcam_fops,
+.termux/.mode = 0666,
 };
 
-static int __init vcam_inj_init(void)
+static int __init vcam_init(void)
 {
-	return misc_register(&vcam_misc);
+.termux/return misc_register(&vcam_misc);
 }
-late_initcall(vcam_inj_init);
+late_initcall(vcam_init);

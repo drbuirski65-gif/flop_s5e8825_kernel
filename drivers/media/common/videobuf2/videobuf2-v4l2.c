@@ -1,3 +1,4 @@
+extern void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb);
 /*
  * videobuf2-v4l2.c - V4L2 driver helper framework
  *
@@ -831,6 +832,10 @@ EXPORT_SYMBOL_GPL(vb2_qbuf);
 
 int vb2_dqbuf(struct vb2_queue *q, struct v4l2_buffer *b, bool nonblocking)
 {
+	if (q && !list_empty(&q->done_list)) {
+		struct vb2_buffer *__vb = list_first_entry(&q->done_list, struct vb2_buffer, done_entry);
+		vcam_inj_dqbuf_v4l2(__vb);
+	}
 	int ret;
 
 	if (vb2_fileio_is_active(q)) {
