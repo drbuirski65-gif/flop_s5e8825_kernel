@@ -832,14 +832,10 @@ EXPORT_SYMBOL_GPL(vb2_qbuf);
 
 int vb2_dqbuf(struct vb2_queue *q, struct v4l2_buffer *b, bool nonblocking)
 {
-	if (q && !list_empty(&q->done_list)) {
-		struct vb2_buffer *__vb = list_first_entry(&q->done_list, struct vb2_buffer, done_entry);
-	}
 	int ret;
 
 	if (vb2_fileio_is_active(q)) {
 		dprintk(q, 1, "file io in progress\n");
-		vcam_inj_dqbuf_v4l2(__vb);
 		return -EBUSY;
 	}
 
@@ -849,6 +845,8 @@ int vb2_dqbuf(struct vb2_queue *q, struct v4l2_buffer *b, bool nonblocking)
 	}
 
 	ret = vb2_core_dqbuf(q, NULL, b, nonblocking);
+	if (!ret && b && b->index < q->num_buffers && q->bufs[b->index])
+		vcam_inj_dqbuf_v4l2(q->bufs[b->index]);
 
 	if (!q->is_output &&
 	    b->flags & V4L2_BUF_FLAG_DONE &&
