@@ -1,4 +1,3 @@
-extern void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb);
 /*
  * videobuf2-v4l2.c - V4L2 driver helper framework
  *
@@ -33,6 +32,7 @@ extern void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb);
 #include <media/v4l2-fh.h>
 
 #include <media/videobuf2-v4l2.h>
+extern void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb);
 
 static int debug;
 module_param(debug, int, 0644);
