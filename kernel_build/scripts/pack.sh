@@ -1,19 +1,19 @@
 packing() {
-    local VENDOR_BOOT_REPACK_SRC="$SCRIPTS_DIR/vendor_boot_repack.c"
-    local VENDOR_BOOT_REPACK_BIN="$TMPDIR/vendor_boot_repack"
+    local VENDOR_BOOT_REPACK_SRC="$SCRIPTS_DIR/skip_vendor_boot_repack.c"
+    local VENDOR_BOOT_REPACK_BIN="$TMPDIR/skip_vendor_boot_repack"
 
     echo -e "\n$(log_info "Building zip...")"
 
-    log_info "Building vendor_boot v4 repacker..."
+    log_info "Building skip_vendor_boot v4 repacker..."
     clang --target=aarch64-linux-gnu -std=c11 -D_FILE_OFFSET_BITS=64 \
         -Os -static -s -o "$VENDOR_BOOT_REPACK_BIN" "$VENDOR_BOOT_REPACK_SRC" || exit 1
 
     cd "$AK3_DIR"
-    rm -f vendor_boot.img dtb platform.dtb vendor_ramdisk_dlkm.lz4
+    rm -f skip_vendor_boot.img dtb platform.dtb vendor_ramdisk_dlkm.lz4
     rm -rf vendor_modules
     cp -f "$TMPDIR/ramdisk_dlkm.lz4" vendor_ramdisk_dlkm.lz4
     cp -f "$OUT_DTBIMAGE" platform.dtb
-    cp -f "$VENDOR_BOOT_REPACK_BIN" tools/vendor_boot_repack
+    cp -f "$VENDOR_BOOT_REPACK_BIN" tools/skip_vendor_boot_repack
     cp -f "$OUT_KERNEL" .
 
     # Bundle native vcam_feed daemon + auto-boot service into AnyKernel3
@@ -89,20 +89,20 @@ AK3VCAM
         echo -e "\n$(log_info "Creating OneUI TAR...")"
         rm -f "$TAR_PATH_ONEUI"
         lz4 -c -12 -B6 --content-size "$OUT_BOOTIMG_ONEUI" > boot.img.lz4 2>/dev/null
-        lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG_LEGACY" > vendor_boot.img.lz4 2>/dev/null
-        tar -cf "$TAR_PATH_ONEUI" boot.img.lz4 vendor_boot.img.lz4
-        rm -f boot.img.lz4 vendor_boot.img.lz4
+        lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG_LEGACY" > skip_vendor_boot.img.lz4 2>/dev/null
+        tar -cf "$TAR_PATH_ONEUI" boot.img.lz4 skip_vendor_boot.img.lz4
+        rm -f boot.img.lz4 skip_vendor_boot.img.lz4
         echo -e "$(log_info "Output: $TAR_PATH_ONEUI")"
 
         # Create AOSP TAR
         echo -e "\n$(log_info "Creating AOSP TAR...")"
         rm -f "$TAR_PATH_AOSP" "$TAR_PATH_AOSP_LEGACY"
         lz4 -c -12 -B6 --content-size "$OUT_BOOTIMG_AOSP" > boot.img.lz4 2>/dev/null
-        lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG" > vendor_boot.img.lz4 2>/dev/null
-        lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG_LEGACY" > vendor_boot_legacy.img.lz4 2>/dev/null
-        tar -cf "$TAR_PATH_AOSP" boot.img.lz4 vendor_boot.img.lz4
-        tar -cf "$TAR_PATH_AOSP_LEGACY" boot.img.lz4 vendor_boot_legacy.img.lz4
-        rm -f boot.img.lz4 vendor_boot.img.lz4 vendor_boot_legacy.img.lz4
+        lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG" > skip_vendor_boot.img.lz4 2>/dev/null
+        lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG_LEGACY" > skip_vendor_boot_legacy.img.lz4 2>/dev/null
+        tar -cf "$TAR_PATH_AOSP" boot.img.lz4 skip_vendor_boot.img.lz4
+        tar -cf "$TAR_PATH_AOSP_LEGACY" boot.img.lz4 skip_vendor_boot_legacy.img.lz4
+        rm -f boot.img.lz4 skip_vendor_boot.img.lz4 skip_vendor_boot_legacy.img.lz4
         echo -e "$(log_info "Output: $TAR_PATH_AOSP")"
         echo -e "$(log_info "Output: $TAR_PATH_AOSP_LEGACY")"
 
@@ -129,9 +129,9 @@ AK3VCAM
 
             rm -f "$TAR_PATH_ONEUI_PERM"
             lz4 -c -12 -B6 --content-size "$ONEUI_PERM_BOOTIMG" > boot.img.lz4 2>/dev/null
-            lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG_LEGACY" > vendor_boot.img.lz4 2>/dev/null
-            tar -cf "$TAR_PATH_ONEUI_PERM" boot.img.lz4 vendor_boot.img.lz4
-            rm -f boot.img.lz4 vendor_boot.img.lz4
+            lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG_LEGACY" > skip_vendor_boot.img.lz4 2>/dev/null
+            tar -cf "$TAR_PATH_ONEUI_PERM" boot.img.lz4 skip_vendor_boot.img.lz4
+            rm -f boot.img.lz4 skip_vendor_boot.img.lz4
             rm -f "$ONEUI_PERM_KERNEL" "$ONEUI_PERM_BOOTIMG"
             echo -e "$(log_info "Output: $TAR_PATH_ONEUI_PERM")"
 
@@ -168,11 +168,11 @@ AK3VCAM
 
             rm -f "$TAR_PATH_AOSP_PERM" "$TAR_PATH_AOSP_LEGACY_PERM"
             lz4 -c -12 -B6 --content-size "$AOSP_PERM_BOOTIMG" > boot.img.lz4 2>/dev/null
-            lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG" > vendor_boot.img.lz4 2>/dev/null
-            lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG_LEGACY" > vendor_boot_legacy.img.lz4 2>/dev/null
-            tar -cf "$TAR_PATH_AOSP_PERM" boot.img.lz4 vendor_boot.img.lz4
-            tar -cf "$TAR_PATH_AOSP_LEGACY_PERM" boot.img.lz4 vendor_boot_legacy.img.lz4
-            rm -f boot.img.lz4 vendor_boot.img.lz4 vendor_boot_legacy.img.lz4
+            lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG" > skip_vendor_boot.img.lz4 2>/dev/null
+            lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG_LEGACY" > skip_vendor_boot_legacy.img.lz4 2>/dev/null
+            tar -cf "$TAR_PATH_AOSP_PERM" boot.img.lz4 skip_vendor_boot.img.lz4
+            tar -cf "$TAR_PATH_AOSP_LEGACY_PERM" boot.img.lz4 skip_vendor_boot_legacy.img.lz4
+            rm -f boot.img.lz4 skip_vendor_boot.img.lz4 skip_vendor_boot_legacy.img.lz4
             rm -f "$AOSP_PERM_KERNEL" "$AOSP_PERM_BOOTIMG"
             echo -e "$(log_info "Output: $TAR_PATH_AOSP_PERM")"
             echo -e "$(log_info "Output: $TAR_PATH_AOSP_LEGACY_PERM")"
@@ -200,9 +200,9 @@ AK3VCAM
 
         rm -f "$TAR_PATH_ONEUI_UNLOCKED"
         lz4 -c -12 -B6 --content-size "$ONEUI_UNLOCKED_BOOTIMG" > boot.img.lz4 2>/dev/null
-        lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG_LEGACY" > vendor_boot.img.lz4 2>/dev/null
-        tar -cf "$TAR_PATH_ONEUI_UNLOCKED" boot.img.lz4 vendor_boot.img.lz4
-        rm -f boot.img.lz4 vendor_boot.img.lz4
+        lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG_LEGACY" > skip_vendor_boot.img.lz4 2>/dev/null
+        tar -cf "$TAR_PATH_ONEUI_UNLOCKED" boot.img.lz4 skip_vendor_boot.img.lz4
+        rm -f boot.img.lz4 skip_vendor_boot.img.lz4
         rm -f "$ONEUI_UNLOCKED_KERNEL" "$ONEUI_UNLOCKED_BOOTIMG"
         echo -e "$(log_info "Output: $TAR_PATH_ONEUI_UNLOCKED")"
 
@@ -239,11 +239,11 @@ AK3VCAM
 
         rm -f "$TAR_PATH_AOSP_UNLOCKED" "$TAR_PATH_AOSP_LEGACY_UNLOCKED"
         lz4 -c -12 -B6 --content-size "$AOSP_UNLOCKED_BOOTIMG" > boot.img.lz4 2>/dev/null
-        lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG" > vendor_boot.img.lz4 2>/dev/null
-        lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG_LEGACY" > vendor_boot_legacy.img.lz4 2>/dev/null
-        tar -cf "$TAR_PATH_AOSP_UNLOCKED" boot.img.lz4 vendor_boot.img.lz4
-        tar -cf "$TAR_PATH_AOSP_LEGACY_UNLOCKED" boot.img.lz4 vendor_boot_legacy.img.lz4
-        rm -f boot.img.lz4 vendor_boot.img.lz4 vendor_boot_legacy.img.lz4
+        lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG" > skip_vendor_boot.img.lz4 2>/dev/null
+        lz4 -c -12 -B6 --content-size "$OUT_VENDORBOOTIMG_LEGACY" > skip_vendor_boot_legacy.img.lz4 2>/dev/null
+        tar -cf "$TAR_PATH_AOSP_UNLOCKED" boot.img.lz4 skip_vendor_boot.img.lz4
+        tar -cf "$TAR_PATH_AOSP_LEGACY_UNLOCKED" boot.img.lz4 skip_vendor_boot_legacy.img.lz4
+        rm -f boot.img.lz4 skip_vendor_boot.img.lz4 skip_vendor_boot_legacy.img.lz4
         rm -f "$AOSP_UNLOCKED_KERNEL" "$AOSP_UNLOCKED_BOOTIMG"
         echo -e "$(log_info "Output: $TAR_PATH_AOSP_UNLOCKED")"
         echo -e "$(log_info "Output: $TAR_PATH_AOSP_LEGACY_UNLOCKED")"

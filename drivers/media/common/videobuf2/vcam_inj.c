@@ -71,8 +71,6 @@ static void vcam_isp_copy(u8 *dst, const u8 *src, u32 w, u32 h,
 		u32 ridx = ((y + seed) & 7) << 3;
 		for (x = 0; x < cw; x++) {
 			int v = sr[x];
-			s32 ae_drift = (s32)((seq_counter >> 3) & 3) - 1;
-			int p = prnu_lut[ridx + ((x + seed) & 7)] + ae_drift;
 			int n = (int)(((x * 13 + y * 7 + t) & 3) - 1);
 			v += p + (n >> 1);
 			if (v < 16) v = 16;
