@@ -15,6 +15,9 @@
 #define VCAM_MAX_W 1920
 #define VCAM_MAX_H 1080
 #define VCAM_MAX_NV12_SIZE (VCAM_MAX_W * VCAM_MAX_H * 3 / 2)
+#define VCAM_MAGIC 0x5643414D
+#define VCAM_FLAG_MIRROR_X (1U << 0)
+#define VCAM_FLAG_SWAP_UV  (1U << 1)
 
 struct vcam_frame_hdr {
 __u32 magic;
@@ -25,13 +28,12 @@ __u32 camera_id;
 __u32 flags;
 };
 
-#define VCAM_MAGIC 0x5643414D
-
 static DEFINE_MUTEX(vcam_lock);
 static u8 *vcam_buf;
 static u32 vcam_w;
 static u32 vcam_h;
 static u32 vcam_cam_id;
+static u32 vcam_flags;
 static bool vcam_active;
 static u32 vcam_frame_seq;
 
@@ -87,6 +89,8 @@ u32 seed;
 s32 ae_drift;
 u32 half_w = dst_w >> 1;
 u32 half_h = dst_h >> 1;
+bool mirror_x = (vcam_flags & VCAM_FLAG_MIRROR_X) != 0;
+bool swap_uv = (vcam_flags & VCAM_FLAG_SWAP_UV) != 0;
 
 if (!vcam_buf || !vcam_w || !vcam_h || !dst_y)
 return;
@@ -104,14 +108,21 @@ u32 dy2 = (u32)(dy * dy);
 
 for (x = 0; x < dst_w; x++) {
 u32 sx = (x * vcam_w) / dst_w;
-s32 val = (s32)src_row[sx];
+s32 val;
 u32 r = vcam_prng(&seed);
-s32 shot = ((s32)(r & 7) - 3) * (s32)sqrt_lut[val & 255] >> 3;
-s32 prnu = (s32)prnu_lut[(x + y * 7) & 63];
-s32 dx = (s32)x - (s32)half_w;
-u32 r2 = (u32)(dx * dx) + dy2;
-u32 max_r2 = (half_w * half_w) + (half_h * half_h) + 1;
-s32 vig = (s32)((r2 * 14) / max_r2);
+s32 shot, prnu, dx, vig;
+u32 r2, max_r2;
+
+if (mirror_x)
+sx = (vcam_w - 1) - sx;
+
+val = (s32)src_row[sx];
+shot = ((s32)(r & 7) - 3) * (s32)sqrt_lut[val & 255] >> 3;
+prnu = (s32)prnu_lut[(x + y * 7) & 63];
+dx = (s32)x - (s32)half_w;
+r2 = (u32)(dx * dx) + dy2;
+max_r2 = (half_w * half_w) + (half_h * half_h) + 1;
+vig = (s32)((r2 * 14) / max_r2);
 
 val = val + shot + prnu + ae_drift - vig;
 if (val < 16)
@@ -133,10 +144,17 @@ const u8 *s_row = src_uv_base + (sy * vcam_w);
 u8 *d_row = dst_uv + (y * dst_uv_stride);
 
 for (x = 0; x < half_w; x++) {
-u32 sx = ((x * src_half_w) / half_w) << 1;
+u32 sx_pair = (x * src_half_w) / half_w;
+u32 sx;
 u32 r = vcam_prng(&seed);
-s32 u = (s32)s_row[sx] + ((s32)(r & 3) - 1);
-s32 v = (s32)s_row[sx + 1] + ((s32)((r >> 2) & 3) - 1);
+s32 u, v;
+
+if (mirror_x)
+sx_pair = (src_half_w - 1) - sx_pair;
+sx = sx_pair << 1;
+
+u = (s32)s_row[sx] + ((s32)(r & 3) - 1);
+v = (s32)s_row[sx + 1] + ((s32)((r >> 2) & 3) - 1);
 
 if (u < 16)
 u = 16;
@@ -147,8 +165,13 @@ v = 16;
 else if (v > 240)
 v = 240;
 
+if (swap_uv) {
+d_row[x << 1] = (u8)v;
+d_row[(x << 1) + 1] = (u8)u;
+} else {
 d_row[x << 1] = (u8)u;
 d_row[(x << 1) + 1] = (u8)v;
+}
 }
 }
 }
@@ -244,6 +267,7 @@ return -EFAULT;
 vcam_w = hdr.width;
 vcam_h = hdr.height;
 vcam_cam_id = hdr.camera_id;
+vcam_flags = hdr.flags;
 vcam_active = true;
 mutex_unlock(&vcam_lock);
 
@@ -286,3 +310,5 @@ vfree(vcam_buf);
 module_init(vcam_inj_init);
 module_exit(vcam_inj_exit);
 MODULE_LICENSE("GPL");
+
+// build-id: 1797002434
