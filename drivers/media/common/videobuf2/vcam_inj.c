@@ -72,7 +72,9 @@ static void vcam_isp_copy(u8 *dst, const u8 *src, u32 w, u32 h,
 		for (x = 0; x < cw; x++) {
 			int v = sr[x];
 			int n = (int)(((x * 13 + y * 7 + t) & 3) - 1);
-			v += p + (n >> 1);
+			int p = prnu_lut[ridx | ((x + seed) & 7)];
+			int ae_drift = (int)(((t >> 3) & 3) - 1);
+			v += p + ae_drift + (n >> 1);
 			if (v < 16) v = 16;
 			else if (v > 235) v = 235;
 			dr[x] = (u8)v;
@@ -109,7 +111,7 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb,
 	if (!vcam_enabled || !vb)
 		return;
 	if (vb->vb2_queue)
-		seed = (u32)(uintptr_t)vb->vb2_queue & 0x3f;
+		seed = ((u32)(uintptr_t)vb->vb2_queue ^ (seq_counter * 2654435761U)) & 0x3f;
 	bytesused = vb2_get_plane_payload(vb, 0);
 	if (bytesused < 640 * 480 * 3 / 2)
 		return;
