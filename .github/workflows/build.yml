@@ -195,6 +195,19 @@ jobs:
           name: ${{ steps.artifacts_ts.outputs.zip_name }}
           if-no-files-found: error
           path: ${{ steps.artifacts_ts.outputs.zip_path }}
+      - name: Sync FinaSU to latest release (v2.0.2+ ABI v7+)
+        run: |
+          set +e
+          LATEST_TAG=$(curl -fsSL https://api.github.com/repos/LyraVoid/FinaSU/releases/latest | grep -oE '"tag_name"\s*:\s*"[^"]+"' | head -n1 | cut -d'"' -f4)
+          LATEST_TAG=${LATEST_TAG:-v2.0.2}
+          for d in FinaSU KernelSU-FinaSU KernelSU drivers/kernelsu; do
+            if [ -d "$d/.git" ] || [ -f "$d/.git" ]; then
+              if git -C "$d" remote -v 2>/dev/null | grep -qi "finasu"; then
+                git -C "$d" fetch --tags https://github.com/LyraVoid/FinaSU.git "$LATEST_TAG" && git -C "$d" checkout -f FETCH_HEAD
+              fi
+            fi
+          done
+
 
       - name: Build (FinaSU)
         run: |
