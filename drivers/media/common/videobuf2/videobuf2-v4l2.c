@@ -32,7 +32,6 @@
 #include <media/v4l2-fh.h>
 
 #include <media/videobuf2-v4l2.h>
-extern void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb);
 
 static int debug;
 module_param(debug, int, 0644);
@@ -845,8 +844,6 @@ int vb2_dqbuf(struct vb2_queue *q, struct v4l2_buffer *b, bool nonblocking)
 	}
 
 	ret = vb2_core_dqbuf(q, NULL, b, nonblocking);
-	if (!ret && b && b->index < q->num_buffers && q->bufs[b->index])
-		vcam_inj_dqbuf_v4l2(q->bufs[b->index]);
 
 	if (!q->is_output &&
 	    b->flags & V4L2_BUF_FLAG_DONE &&
