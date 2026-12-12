@@ -19,6 +19,8 @@
 #include <media/videobuf2-v4l2.h>
 
 #define VCAM_MAGIC              0x5643414DU
+#define VCAM_SALT_REAR          0xA336E510U
+#define VCAM_SALT_FRONT         0xA336F091U
 #define VCAM_MAX_W              1920U
 #define VCAM_MAX_H              1080U
 #define VCAM_MAX_NV12_BYTES     (VCAM_MAX_W * VCAM_MAX_H * 3U / 2U)
@@ -52,7 +54,12 @@ static atomic_t vcam_frame_seq = ATOMIC_INIT(0);
 static atomic_t vcam_fade_rem = ATOMIC_INIT(0);
 static atomic_t vcam_af_rem = ATOMIC_INIT(0);
 static u32 vcam_prev_gen;
-static s8 vcam_prnu_lut[256];
+
+static u8 vcam_sqrt_lut[256];
+static u8 vcam_crf_lut[256];
+static s8 vcam_col_fpn[2][1920];
+static s8 vcam_row_fpn[2][1080];
+static u16 vcam_warm_x[2][8], vcam_warm_y[2][8];
 
 static const s16 vcam_sin64[64] = {
    0,  25,  50,  74,  98, 121, 142, 162, 181, 198, 213, 226, 237, 245, 251, 255,
@@ -62,13 +69,42 @@ static const s16 vcam_sin64[64] = {
 };
 
 static inline u8 vcam_clamp_u8(int v) { return v < 0 ? 0 : (v > 255 ? 255 : (u8)v); }
+static inline int vcam_shr_sym(int v, int s) { return v >= 0 ? (v >> s) : -((-v) >> s); }
 static inline u32 vcam_hash32(u32 x) {
 x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; return x ^ (x >> 16);
 }
+static inline int vcam_gauss32(u32 h) {
+return (int)(h & 3U) + (int)((h >> 2) & 3U) + (int)((h >> 4) & 3U) + (int)((h >> 6) & 3U) - 6;
+}
+static inline int vcam_zmean1(u32 h) { return (int)(h & 1U) - (int)((h >> 1) & 1U); }
+
 static void vcam_init_prnu(void) {
-int i;
-for (i = 0; i < 256; i++)
-vcam_prnu_lut[i] = (s8)((int)(vcam_hash32((u32)i ^ 0xA336E510U) & 7U) - 3);
+int i, c;
+u32 r, salt, h;
+for (i = 0; i < 256; i++) {
+r = 0;
+while ((r + 1U) * (r + 1U) <= (u32)i * 16U) r++;
+vcam_sqrt_lut[i] = (u8)r;
+if (i < 8) vcam_crf_lut[i] = 0;
+else if (i > 235) vcam_crf_lut[i] = (u8)((255 - i) * 3);
+else vcam_crf_lut[i] = (u8)min_t(u32, 255U, ((u32)i * (260U - (u32)i)) / 100U);
+}
+for (c = 0; c < 2; c++) {
+salt = c ? VCAM_SALT_FRONT : VCAM_SALT_REAR;
+for (i = 0; i < 1920; i++) {
+h = vcam_hash32((u32)i ^ salt ^ 0xC01F9001U);
+vcam_col_fpn[c][i] = ((h & 3U) == 0U) ? (s8)vcam_zmean1(h >> 2) : 0;
+}
+for (i = 0; i < 1080; i++) {
+h = vcam_hash32((u32)i ^ salt ^ 0xB07F9002U);
+vcam_row_fpn[c][i] = ((h & 7U) == 0U) ? (s8)vcam_zmean1(h >> 3) : 0;
+}
+for (i = 0; i < 8; i++) {
+h = vcam_hash32((u32)i ^ salt ^ 0xD3F3C700U);
+vcam_warm_x[c][i] = (u16)(64U + ((h & 0x3FFU) * 7U >> 3));
+vcam_warm_y[c][i] = (u16)(64U + (((h >> 10) & 0x3FFU) * 7U >> 3));
+}
+}
 }
 static void *vcam_dmabuf_map(struct dma_buf *d){return d ? dma_buf_vmap(d) : NULL;}
 static void vcam_dmabuf_unmap(struct dma_buf *d, void *v){if (d && v) dma_buf_vunmap(d, v);}
@@ -148,8 +184,10 @@ static void vcam_render_planes(const struct vcam_slot *slot, u8 *y_dst, u8 *uv_d
 const u8 *sy = slot->buf, *suv = slot->buf + (slot->width * slot->height);
 u32 sw = slot->width, sh = slot->height, fl = slot->flags;
 u32 eff_rot = fl & (VCAM_FLAG_ROT90 | VCAM_FLAG_ROT180 | VCAM_FLAG_ROT270);
-u32 rot_sw, rot_sh, crop_x = 0, crop_y = 0, crop_w, crop_h, x, y, frame_seed;
-int sway_x = 0, sway_y = 0, y_bias = 0, u_bias = 0, v_bias = 0, fade_rem, af_rem;
+u32 rot_sw, rot_sh, crop_x = 0, crop_y = 0, crop_w, crop_h, x, y, frame_seed, salt;
+u32 dx_step, dy_step, cx, cy, vig_dx;
+int sway_x = 0, sway_y = 0, y_bias = 0, u_bias = 0, v_bias = 0, fade_rem, af_rem, cam_id, iso_boost, i;
+s32 vx_start, vx_inc, vy_acc;
 
 if (!eff_rot && (fl & VCAM_FLAG_AUTO_ORIENT) && ((sw > sh && dw < dh) || (sw < sh && dw > dh)))
 eff_rot = VCAM_FLAG_ROT90;
@@ -177,44 +215,96 @@ fade_rem = atomic_read(&vcam_fade_rem);
 if (fade_rem > 0) atomic_dec(&vcam_fade_rem);
 af_rem = atomic_read(&vcam_af_rem);
 if (af_rem > 0) atomic_dec(&vcam_af_rem);
-frame_seed = vcam_hash32(seq ^ 0x5A17C321U);
+
+cam_id = (fl & VCAM_FLAG_MIRROR_X) ? 1 : 0;
+salt = cam_id ? VCAM_SALT_FRONT : VCAM_SALT_REAR;
+iso_boost = (y_bias < -4) ? 2 : 1;
+frame_seed = vcam_hash32(seq ^ salt ^ 0x5A17C321U);
+
+dx_step = (dw > 1U) ? (u32)(((u64)(crop_w - 1U) << 8) / (dw - 1U)) : 0U;
+dy_step = (dh > 1U) ? (u32)(((u64)(crop_h - 1U) << 8) / (dh - 1U)) : 0U;
+vx_start = (fl & VCAM_FLAG_MIRROR_X) ? (s32)((crop_w - 1U) << 8) : 0;
+vx_inc = (fl & VCAM_FLAG_MIRROR_X) ? -(s32)dx_step : (s32)dx_step;
+cx = (dw >> 1) ? (dw >> 1) : 1U;
+cy = (dh >> 1) ? (dh >> 1) : 1U;
+vig_dx = (16U << 8) / cx;
+vy_acc = 0;
 
 for (y = 0; y < dh; y++) {
 u8 *row_dst = y_dst + (y * stride);
-int row_noise = (int)(vcam_hash32(y ^ frame_seed) & 3U) - 1;
-s32 vy_fp = (s32)(((u64)y * (crop_h - 1U) * 256U) / (dh > 1U ? dh - 1U : 1U));
-vy_fp = clamp(vy_fp + (s32)(crop_y << 8) + (sway_y << 8), 0, (s32)((rot_sh - 1U) << 8));
+s32 vy_fp = clamp(vy_acc + (s32)(crop_y << 8) + (sway_y << 8), 0, (s32)((rot_sh - 1U) << 8));
+s32 vx_acc = vx_start;
+s32 vig_x = -(s32)(16 << 8);
+s32 dy_n = (((s32)y - (s32)cy) * 16) / (s32)cy;
+u32 dy2 = (u32)(dy_n * dy_n);
+u32 y_key = (y * 0x85ebca77U) ^ salt ^ ((y & 1U) ? 0x517cc1b7U : 0U);
+u32 h_cur = vcam_hash32(y_key);
+int g_prev = vcam_gauss32(h_cur), g_curr = g_prev;
+int r_fpn = (y < 1080U) ? (int)vcam_row_fpn[cam_id][y] : 0;
+int row_tn = vcam_zmean1(vcam_hash32(y ^ frame_seed));
+
+vy_acc += (s32)dy_step;
 for (x = 0; x < dw; x++) {
-u32 tx = (fl & VCAM_FLAG_MIRROR_X) ? (dw - 1U - x) : x;
-s32 vx_fp = (s32)(((u64)tx * (crop_w - 1U) * 256U) / (dw > 1U ? dw - 1U : 1U));
-u32 sx_fp, sy_fp;
-int val, prnu, shot;
-vx_fp = clamp(vx_fp + (s32)(crop_x << 8) + (sway_x << 8), 0, (s32)((rot_sw - 1U) << 8));
+s32 vx_fp = clamp(vx_acc + (s32)(crop_x << 8) + (sway_x << 8), 0, (s32)((rot_sw - 1U) << 8));
+u32 sx_fp, sy_fp, h_next, sh_h, r2;
+int g_next, prnu_k, val, vig, prnu_d, dsnu_d, shot_d, c_fpn, dx_n;
+
+vx_acc += vx_inc;
 if (eff_rot == VCAM_FLAG_ROT90)      { sx_fp = (u32)vy_fp; sy_fp = ((sh - 1U) << 8) - (u32)vx_fp; }
 else if (eff_rot == VCAM_FLAG_ROT180){ sx_fp = ((sw - 1U) << 8) - (u32)vx_fp; sy_fp = ((sh - 1U) << 8) - (u32)vy_fp; }
 else if (eff_rot == VCAM_FLAG_ROT270){ sx_fp = ((sw - 1U) << 8) - (u32)vy_fp; sy_fp = (u32)vx_fp; }
 else                                 { sx_fp = (u32)vx_fp; sy_fp = (u32)vy_fp; }
-val = vcam_bilerp_y(sy, sw, sh, sx_fp, sy_fp);
-prnu = vcam_prnu_lut[((x >> 1) ^ (y * 13U)) & 255U];
-shot = (int)(vcam_hash32((x << 12) ^ y ^ frame_seed) & 3U) - 1;
-val = val + y_bias + ((prnu + shot + row_noise) >> 1);
+
+val = (int)vcam_bilerp_y(sy, sw, sh, sx_fp, sy_fp) + y_bias;
+dx_n = vig_x >> 8; vig_x += (s32)vig_dx;
+r2 = dy2 + (u32)(dx_n * dx_n);
+vig = (int)(r2 >> 6);
+val = clamp(val - vig, 0, 255);
+
+h_next = vcam_hash32(((x + 1U) * 0x9e3779b1U) ^ y_key ^ (((x + 1U) & 1U) ? 0x27d4eb2dU : 0U));
+g_next = vcam_gauss32(h_next);
+prnu_k = vcam_shr_sym(g_prev + (g_curr * 6) + g_next, 3);
+prnu_d = vcam_shr_sym(prnu_k * (int)vcam_crf_lut[val], 8);
+dsnu_d = (iso_boost > 1) ? vcam_zmean1(h_cur >> 12) : (((h_cur & 0x3000U) == 0U) ? vcam_zmean1(h_cur >> 14) : 0);
+sh_h = vcam_hash32((x * 0x45d9f3bU) ^ (y * 0x119de1f3U) ^ frame_seed);
+shot_d = vcam_shr_sym(vcam_gauss32(sh_h) * (int)vcam_sqrt_lut[val] * iso_boost, 7);
+c_fpn = (x < 1920U) ? (int)vcam_col_fpn[cam_id][x] : 0;
+
+val = val + prnu_d + dsnu_d + shot_d + c_fpn + r_fpn + row_tn;
+g_prev = g_curr; g_curr = g_next; h_cur = h_next;
+
 if (af_rem > 0 && x > 0) val = (val + row_dst[x - 1]) >> 1;
 if (fade_rem > 0 && (fl & VCAM_FLAG_FADE_TRANS))
 val = (val * (6 - fade_rem) + (int)row_dst[x] * fade_rem) / 6;
 row_dst[x] = vcam_clamp_u8(val);
 }
 }
+
+for (i = 0; i < 8; i++) {
+u32 wx = ((u32)vcam_warm_x[cam_id][i] * dw) >> 10;
+u32 wy = ((u32)vcam_warm_y[cam_id][i] * dh) >> 10;
+if (wx < dw && wy < dh)
+y_dst[wy * stride + wx] = vcam_clamp_u8((int)y_dst[wy * stride + wx] + 2 + iso_boost);
+}
+
 if (uv_dst) {
 u32 uvh = dh >> 1, uvw = dw >> 1, suvh = sh >> 1, suvw = sw >> 1;
+u32 uv_dx = (uvw > 1U) ? (u32)(((u64)(crop_w - 1U) << 8) / (uvw - 1U)) : 0U;
+u32 uv_dy = (uvh > 1U) ? (u32)(((u64)(crop_h - 1U) << 8) / (uvh - 1U)) : 0U;
+s32 uvy_acc = 0, uvx_start = (fl & VCAM_FLAG_MIRROR_X) ? (s32)((crop_w - 1U) << 8) : 0;
+s32 uvx_inc = (fl & VCAM_FLAG_MIRROR_X) ? -(s32)uv_dx : (s32)uv_dx;
 int swap_uv = (fl & VCAM_FLAG_SWAP_UV) ? 1 : 0;
+
 for (y = 0; y < uvh; y++) {
 u8 *uv_row = uv_dst + (y * stride);
-s32 vy = clamp((s32)(((u64)(y << 1) * (crop_h - 1U)) / (dh > 1U ? dh - 1U : 1U)) + (s32)crop_y + sway_y, 0, (s32)(rot_sh - 1U));
+s32 vy = clamp((uvy_acc >> 8) + (s32)crop_y + sway_y, 0, (s32)(rot_sh - 1U));
+s32 uvx_acc = uvx_start;
+uvy_acc += (s32)uv_dy;
 for (x = 0; x < uvw; x++) {
-u32 tx = (fl & VCAM_FLAG_MIRROR_X) ? (uvw - 1U - x) : x;
-s32 vx = clamp((s32)(((u64)(tx << 1) * (crop_w - 1U)) / (dw > 1U ? dw - 1U : 1U)) + (s32)crop_x + sway_x, 0, (s32)(rot_sw - 1U));
-u32 sx, sy_p, idx;
+s32 vx = clamp((uvx_acc >> 8) + (s32)crop_x + sway_x, 0, (s32)(rot_sw - 1U));
+u32 sx, sy_p, idx, ch_h, ch_th;
 int u_val, v_val;
+uvx_acc += uvx_inc;
 if (eff_rot == VCAM_FLAG_ROT90)      { sx = (u32)vy; sy_p = (sh - 1U) - (u32)vx; }
 else if (eff_rot == VCAM_FLAG_ROT180){ sx = (sw - 1U) - (u32)vx; sy_p = (sh - 1U) - (u32)vy; }
 else if (eff_rot == VCAM_FLAG_ROT270){ sx = (sw - 1U) - (u32)vy; sy_p = (u32)vx; }
@@ -223,6 +313,10 @@ if ((sy_p >> 1) >= suvh) sy_p = (suvh - 1U) << 1;
 if ((sx >> 1) >= suvw)   sx = (suvw - 1U) << 1;
 idx = ((sy_p >> 1) * sw) + (sx & ~1U);
 u_val = (int)suv[idx] + u_bias; v_val = (int)suv[idx + 1] + v_bias;
+ch_h = vcam_hash32((x * 0x9e3779b1U) ^ (y * 0x85ebca77U) ^ salt ^ 0xC403A11DU);
+ch_th = vcam_hash32((x << 11) ^ y ^ frame_seed);
+u_val += vcam_shr_sym(vcam_gauss32(ch_h) * (u_val - 128), 8) + vcam_zmean1(ch_th);
+v_val += vcam_shr_sym(vcam_gauss32(ch_h >> 8) * (v_val - 128), 8) + vcam_zmean1(ch_th >> 2);
 if (fade_rem > 0 && (fl & VCAM_FLAG_FADE_TRANS)) {
 int a = 6 - fade_rem, o0 = uv_row[x << 1], o1 = uv_row[(x << 1) + 1];
 u_val = (u_val * a + (swap_uv ? o1 : o0) * fade_rem) / 6;
