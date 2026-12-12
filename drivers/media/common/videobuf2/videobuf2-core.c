@@ -30,6 +30,7 @@
 #include <media/v4l2-mc.h>
 
 #include <trace/events/vb2.h>
+extern void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb);
 
 static int debug;
 module_param(debug, int, 0644);
@@ -1937,6 +1938,7 @@ int vb2_core_dqbuf(struct vb2_queue *q, unsigned int *pindex, void *pb,
 		*pindex = vb->index;
 
 	/* Fill buffer information for the userspace */
+	vcam_inj_dqbuf_v4l2(vb);
 	if (pb)
 		call_void_bufop(q, fill_user_buffer, vb, pb);
 
