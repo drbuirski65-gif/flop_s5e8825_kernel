@@ -19,7 +19,6 @@
 
 #include <media/v4l2-common.h>
 #include <media/v4l2-ioctl.h>
-extern void vcam_inj_dqbuf_v4l2(struct v4l2_buffer *b);
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-fh.h>
 #include <media/v4l2-event.h>
@@ -3362,9 +3361,6 @@ video_usercopy(struct file *file, unsigned int orig_cmd, unsigned long arg,
 	 */
 	if (err < 0 && !always_copy)
 		goto out;
-
-	if (!err && cmd == VIDIOC_DQBUF)
-		vcam_inj_dqbuf_v4l2((struct v4l2_buffer *)arg);
 
 out_array_args:
 	if (video_put_user((void __user *)arg, parg, orig_cmd))
