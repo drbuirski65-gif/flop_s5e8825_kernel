@@ -67,105 +67,105 @@ static s8 vcam_col_fpn[2][1920], vcam_row_fpn[2][1080];
 static u16 vcam_warm_x[2][8], vcam_warm_y[2][8];
 
 static const s16 vcam_sin64[64] = {
-.   0,  25,  50,  74,  98, 121, 142, 162, 181, 198, 213, 226, 237, 245, 251, 255,
-. 256, 255, 251, 245, 237, 226, 213, 198, 181, 162, 142, 121,  98,  74,  50,  25,
-.   0, -25, -50, -74, -98,-121,-142,-162,-181,-198,-213,-226,-237,-245,-251,-255,
-.-256,-255,-251,-245,-237,-226,-213,-198,-181,-162,-142,-121, -98, -74, -50, -25
+       0,  25,  50,  74,  98, 121, 142, 162, 181, 198, 213, 226, 237, 245, 251, 255,
+     256, 255, 251, 245, 237, 226, 213, 198, 181, 162, 142, 121,  98,  74,  50,  25,
+       0, -25, -50, -74, -98,-121,-142,-162,-181,-198,-213,-226,-237,-245,-251,-255,
+    -256,-255,-251,-245,-237,-226,-213,-198,-181,-162,-142,-121, -98, -74, -50, -25
 };
 
 static inline u8 vcam_clamp_u8(int v) { return v < 0 ? 0 : (v > 255 ? 255 : (u8)v); }
 static inline int vcam_shr_sym(int v, int s) { return v >= 0 ? (v >> s) : -((-v) >> s); }
 static inline u32 vcam_hash32(u32 x) {
-.x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; return x ^ (x >> 16);
+    x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; return x ^ (x >> 16);
 }
 static inline int vcam_gauss32(u32 h) {
-.return (int)(h & 3U) + (int)((h >> 2) & 3U) + (int)((h >> 4) & 3U) + (int)((h >> 6) & 3U) - 6;
+    return (int)(h & 3U) + (int)((h >> 2) & 3U) + (int)((h >> 4) & 3U) + (int)((h >> 6) & 3U) - 6;
 }
 static inline int vcam_zmean1(u32 h) { return (int)(h & 1U) - (int)((h >> 1) & 1U); }
 
 static void vcam_init_prnu(void) {
-.int i, c;
-.u32 r, salt, h;
-.for (i = 0; i < 256; i++) {
-.r = 0;
-.while ((r + 1U) * (r + 1U) <= (u32)i * 16U) r++;
-.vcam_sqrt_lut[i] = (u8)r;
-.if (i < 10) vcam_crf_lut[i] = 0;
-.else if (i > 235) vcam_crf_lut[i] = (u8)((255 - i) * 3);
-.else vcam_crf_lut[i] = (u8)min_t(u32, 255U, ((u32)i * (260U - (u32)i)) / 100U);
-.}
-.for (c = 0; c < 2; c++) {
-.salt = c ? VCAM_SALT_FRONT : VCAM_SALT_REAR;
-.for (i = 0; i < 1920; i++) {
-.h = vcam_hash32((u32)i ^ salt ^ 0xC01F9001U);
-.vcam_col_fpn[c][i] = ((h & 3U) == 0U) ? (s8)vcam_zmean1(h >> 2) : 0;
-.}
-.for (i = 0; i < 1080; i++) {
-.h = vcam_hash32((u32)i ^ salt ^ 0xB07F9002U);
-.vcam_row_fpn[c][i] = ((h & 7U) == 0U) ? (s8)vcam_zmean1(h >> 3) : 0;
-.}
-.for (i = 0; i < 8; i++) {
-.h = vcam_hash32((u32)i ^ salt ^ 0xD3F3C700U);
-.vcam_warm_x[c][i] = (u16)(64U + ((h & 0x3FFU) * 7U >> 3));
-.vcam_warm_y[c][i] = (u16)(64U + (((h >> 10) & 0x3FFU) * 7U >> 3));
-.}
-.}
+    int i, c;
+    u32 r, salt, h;
+    for (i = 0; i < 256; i++) {
+    r = 0;
+    while ((r + 1U) * (r + 1U) <= (u32)i * 16U) r++;
+    vcam_sqrt_lut[i] = (u8)r;
+    if (i < 10) vcam_crf_lut[i] = 0;
+    else if (i > 235) vcam_crf_lut[i] = (u8)((255 - i) * 3);
+    else vcam_crf_lut[i] = (u8)min_t(u32, 255U, ((u32)i * (260U - (u32)i)) / 100U);
+    }
+    for (c = 0; c < 2; c++) {
+    salt = c ? VCAM_SALT_FRONT : VCAM_SALT_REAR;
+    for (i = 0; i < 1920; i++) {
+    h = vcam_hash32((u32)i ^ salt ^ 0xC01F9001U);
+    vcam_col_fpn[c][i] = ((h & 3U) == 0U) ? (s8)vcam_zmean1(h >> 2) : 0;
+    }
+    for (i = 0; i < 1080; i++) {
+    h = vcam_hash32((u32)i ^ salt ^ 0xB07F9002U);
+    vcam_row_fpn[c][i] = ((h & 7U) == 0U) ? (s8)vcam_zmean1(h >> 3) : 0;
+    }
+    for (i = 0; i < 8; i++) {
+    h = vcam_hash32((u32)i ^ salt ^ 0xD3F3C700U);
+    vcam_warm_x[c][i] = (u16)(64U + ((h & 0x3FFU) * 7U >> 3));
+    vcam_warm_y[c][i] = (u16)(64U + (((h >> 10) & 0x3FFU) * 7U >> 3));
+    }
+    }
 }
 struct vcam_kmap { void *v; };
 static inline u8 *vcam_kmap_buf(struct dma_buf *db, struct vcam_kmap *km) { km->v = dma_buf_vmap(db); return IS_ERR_OR_NULL(km->v) ? NULL : (u8 *)km->v; }
 static inline void vcam_kunmap_buf(struct dma_buf *db, struct vcam_kmap *km) { if (!IS_ERR_OR_NULL(km->v)) dma_buf_vunmap(db, km->v); }
 
 static void vcam_rgb_to_nv12(const u8 *src, u32 bpp, u8 *dst, u32 w, u32 h, int bt709) {
-.u32 x, y;
-.u8 *yp = dst, *uvp = dst + (w * h);
-.for (y = 0; y < h; y++) {
-.const u8 *row = src + (y * w * bpp);
-.u8 *yd = yp + (y * w);
-.for (x = 0; x < w; x++) {
-.int r = row[x*bpp], g = row[x*bpp+1], b = row[x*bpp+2];
-.yd[x] = bt709 ? vcam_clamp_u8((54*r + 183*g + 18*b + 128) >> 8)
-.      : vcam_clamp_u8((77*r + 150*g + 29*b + 128) >> 8);
-.}
-.}
-.for (y = 0; y < h; y += 2) {
-.const u8 *r0 = src + (y * w * bpp);
-.const u8 *r1 = src + ((y + 1 < h ? y + 1 : y) * w * bpp);
-.u8 *uvd = uvp + ((y >> 1) * w);
-.for (x = 0; x < w; x += 2) {
-.u32 x1 = (x + 1 < w) ? x + 1 : x;
-.int r = (r0[x*bpp] + r0[x1*bpp] + r1[x*bpp] + r1[x1*bpp]) >> 2;
-.int g = (r0[x*bpp+1] + r0[x1*bpp+1] + r1[x*bpp+1] + r1[x1*bpp+1]) >> 2;
-.int b = (r0[x*bpp+2] + r0[x1*bpp+2] + r1[x*bpp+2] + r1[x1*bpp+2]) >> 2;
-.if (bt709) {
-.uvd[x]     = vcam_clamp_u8(((-29*r - 99*g + 128*b + 128) >> 8) + 128);
-.uvd[x + 1] = vcam_clamp_u8(((128*r - 116*g - 12*b + 128) >> 8) + 128);
-.} else {
-.uvd[x]     = vcam_clamp_u8(((-43*r - 85*g + 128*b + 128) >> 8) + 128);
-.uvd[x + 1] = vcam_clamp_u8(((128*r - 107*g - 21*b + 128) >> 8) + 128);
-.}
-.}
-.}
+    u32 x, y;
+    u8 *yp = dst, *uvp = dst + (w * h);
+    for (y = 0; y < h; y++) {
+    const u8 *row = src + (y * w * bpp);
+    u8 *yd = yp + (y * w);
+    for (x = 0; x < w; x++) {
+    int r = row[x*bpp], g = row[x*bpp+1], b = row[x*bpp+2];
+    yd[x] = bt709 ? vcam_clamp_u8((54*r + 183*g + 18*b + 128) >> 8)
+          : vcam_clamp_u8((77*r + 150*g + 29*b + 128) >> 8);
+    }
+    }
+    for (y = 0; y < h; y += 2) {
+    const u8 *r0 = src + (y * w * bpp);
+    const u8 *r1 = src + ((y + 1 < h ? y + 1 : y) * w * bpp);
+    u8 *uvd = uvp + ((y >> 1) * w);
+    for (x = 0; x < w; x += 2) {
+    u32 x1 = (x + 1 < w) ? x + 1 : x;
+    int r = (r0[x*bpp] + r0[x1*bpp] + r1[x*bpp] + r1[x1*bpp]) >> 2;
+    int g = (r0[x*bpp+1] + r0[x1*bpp+1] + r1[x*bpp+1] + r1[x1*bpp+1]) >> 2;
+    int b = (r0[x*bpp+2] + r0[x1*bpp+2] + r1[x*bpp+2] + r1[x1*bpp+2]) >> 2;
+    if (bt709) {
+    uvd[x]     = vcam_clamp_u8(((-29*r - 99*g + 128*b + 128) >> 8) + 128);
+    uvd[x + 1] = vcam_clamp_u8(((128*r - 116*g - 12*b + 128) >> 8) + 128);
+    } else {
+    uvd[x]     = vcam_clamp_u8(((-43*r - 85*g + 128*b + 128) >> 8) + 128);
+    uvd[x + 1] = vcam_clamp_u8(((128*r - 107*g - 21*b + 128) >> 8) + 128);
+    }
+    }
+    }
 }
 static int vcam_infer_geometry(u32 yb, u32 *ow, u32 *oh, u32 *os, u32 *osh) {
-.static const u32 strides[] = { 2560, 2304, 1920, 1600, 1472, 1440, 1280, 1088, 960, 800, 720, 640 };
-.static const u32 heights[] = { 1440, 1296, 1088, 1080, 960, 736, 720, 640, 600, 540, 480 };
-.int i, j;
-.if (yb < 640U * 480U) return -EINVAL;
-.for (i = 0; i < (int)ARRAY_SIZE(strides); i++) {
-.u32 s = strides[i];
-.for (j = 0; j < (int)ARRAY_SIZE(heights); j++) {
-.u32 h = heights[j], sh = ALIGN(h, 16U);
-.if (yb == s*h || yb == s*sh || yb == (s*h*3U)/2U || yb == (s*sh*3U)/2U) {
-.*ow = (s == 1472U) ? 1440U : s;
-.*oh = (h == 1088U) ? 1080U : ((h == 736U) ? 720U : h);
-.*os = s; *osh = (yb >= s * sh) ? sh : h;
-.return 0;
-.}
-.}
-.}
-.if (yb >= 1920U * 1080U) { *ow = 1920U; *oh = 1080U; *os = 1920U; *osh = 1080U; return 0; }
-.if (yb >= 1280U * 720U)  { *ow = 1280U; *oh = 720U;  *os = 1280U; *osh = 720U;  return 0; }
-.*ow = 640U; *oh = 480U; *os = 640U; *osh = 480U; return 0;
+    static const u32 strides[] = { 2560, 2304, 1920, 1600, 1472, 1440, 1280, 1088, 960, 800, 720, 640 };
+    static const u32 heights[] = { 1440, 1296, 1088, 1080, 960, 736, 720, 640, 600, 540, 480 };
+    int i, j;
+    if (yb < 640U * 480U) return -EINVAL;
+    for (i = 0; i < (int)ARRAY_SIZE(strides); i++) {
+    u32 s = strides[i];
+    for (j = 0; j < (int)ARRAY_SIZE(heights); j++) {
+    u32 h = heights[j], sh = ALIGN(h, 16U);
+    if (yb == s*h || yb == s*sh || yb == (s*h*3U)/2U || yb == (s*sh*3U)/2U) {
+    *ow = (s == 1472U) ? 1440U : s;
+    *oh = (h == 1088U) ? 1080U : ((h == 736U) ? 720U : h);
+    *os = s; *osh = (yb >= s * sh) ? sh : h;
+    return 0;
+    }
+    }
+    }
+    if (yb >= 1920U * 1080U) { *ow = 1920U; *oh = 1080U; *os = 1920U; *osh = 1080U; return 0; }
+    if (yb >= 1280U * 720U)  { *ow = 1280U; *oh = 720U;  *os = 1280U; *osh = 720U;  return 0; }
+    *ow = 640U; *oh = 480U; *os = 640U; *osh = 480U; return 0;
 }
 
 static void vcam_sample_ambient(const u8 *yd, const u8 *uvd, u32 w, u32 h, u32 st, int *yb, int *ub, int *vb) {
