@@ -363,6 +363,11 @@ dm1.mapped = false;
 if (!READ_ONCE(vcam_active) || !vb || !vb->vb2_queue)
 return;
 
+	pr_info_ratelimited(\"vcam_inj: dqbuf type=%u planes=%u y_alloc=%lu y_size=%lu dbuf0=%d\n\",
+			    vb->vb2_queue->type, vb->num_planes,
+			    vb2_plane_size(vb, 0), vb2_get_plane_payload(vb, 0),
+			    vb->num_planes > 0 && vb->planes[0].dbuf != NULL);
+
 if (vb->vb2_queue->type != V4L2_BUF_TYPE_VIDEO_CAPTURE &&
     vb->vb2_queue->type != V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
 return;
