@@ -30,7 +30,7 @@
 #include <media/v4l2-mc.h>
 
 #include <trace/events/vb2.h>
-extern void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb);
+#include "vcam_inj.h"
 
 static int debug;
 module_param(debug, int, 0644);
