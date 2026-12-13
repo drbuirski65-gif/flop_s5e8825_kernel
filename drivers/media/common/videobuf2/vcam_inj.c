@@ -67,7 +67,7 @@ struct vcam_dim { u32 w, h; };
 static const struct vcam_dim vcam_dims[] = {
     {2560,1440}, {1920,1080}, {1600,1200}, {1440,1080}, {1280,960},
     {1280,720},  {1080,1920}, {1080,1080}, {960,720},   {720,1280},
-    {720,720},   {720,480},   {640,480},   {480,640},   {320,240},
+    {720,720},   {720,480},   {640,480},   {480,640},   {512,384}, {320,240},
 };
 
 static struct vcam_slot vcam_slots[VCAM_SLOTS];
@@ -111,17 +111,23 @@ static bool vcam_infer_dim(struct vb2_buffer *vb, u32 *ow, u32 *oh, u32 *ostride
 {
     u32 sz0 = vb->planes[0].bytesused ? vb->planes[0].bytesused : vb->planes[0].length;
     u32 i;
-    for (i = 0; i < ARRAY_SIZE(vcam_dims); i++) {
-        u32 w = vcam_dims[i].w, h = vcam_dims[i].h, s64 = ALIGN(w, 64);
-        if (vb->num_planes == 1) {
-            if (sz0 == w * h * 3 / 2) { *ow = w; *oh = h; *ostride = w; return true; }
-            if (sz0 == s64 * h * 3 / 2) { *ow = w; *oh = h; *ostride = s64; return true; }
-        } else {
-            if (sz0 == w * h) { *ow = w; *oh = h; *ostride = w; return true; }
-            if (sz0 == s64 * h) { *ow = w; *oh = h; *ostride = s64; return true; }
-        }
-    }
-    return false;
+	for (i = 0; i < ARRAY_SIZE(vcam_dims); i++) {
+		u32 w = vcam_dims[i].w, h = vcam_dims[i].h;
+		u32 sw[2] = { w, ALIGN(w, 64) };
+		u32 sh[3] = { h, ALIGN(h, 16), ALIGN(h, 32) };
+		int wi, hi;
+		for (wi = 0; wi < 2; wi++) {
+			for (hi = 0; hi < 3; hi++) {
+				u32 need = (vb->num_planes == 1) ?
+					(sw[wi] * sh[hi] * 3 / 2) : (sw[wi] * sh[hi]);
+				if (sz0 == need || sz0 == PAGE_ALIGN(need)) {
+					*ow = w; *oh = sh[hi]; *ostride = sw[wi];
+					return true;
+				}
+			}
+		}
+	}
+	return false;
 }
 
 static bool vcam_planes_fit(struct vb2_buffer *vb, u32 dh, u32 stride, u32 n)
