@@ -28,7 +28,18 @@ static int boot_config_proc_show(struct seq_file *m, void *v)
 	}
 #endif
 	if (saved_boot_config)
+		{
+	char *tmp = kstrdup(saved_boot_config, GFP_KERNEL); /* VCAM_BC_SPOOF */
+	if (tmp) {
+		char *h;
+		if ((h = strstr(tmp, "warranty_bit = \"1\""))) memcpy(h, "warranty_bit = \"0\"", 18);
+		if ((h = strstr(tmp, "flash.locked = \"0\""))) memcpy(h, "flash.locked = \"1\"", 18);
+		seq_puts(m, tmp);
+		kfree(tmp);
+	} else {
 		seq_puts(m, saved_boot_config);
+	}
+}
 	return 0;
 }
 

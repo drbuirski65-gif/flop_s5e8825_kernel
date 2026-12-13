@@ -65,7 +65,8 @@ struct vcam_slot {
 
 struct vcam_dim { u32 w, h; };
 static const struct vcam_dim vcam_dims[] = {
-    {2560,1440}, {1920,1080}, {1600,1200}, {1440,1080}, {1280,960},
+    {4128,3096}, {4128,2322}, {4000,3000}, {1080,2400}, {1080,1440}, {720,960},
+	{2560,1440}, {1920,1080}, {1600,1200}, {1440,1080}, {1280,960},
     {1280,720},  {1080,1920}, {1080,1080}, {960,720},   {720,1280},
     {720,720},   {720,480},   {640,480},   {480,640},   {512,384}, {320,240},
 };
@@ -107,6 +108,17 @@ static inline u32 vcam_hash(u32 x)
     return x ^ (x >> 16);
 }
 
+
+/* VCAM_V52_FORENSICS: Integer Poisson shot-noise & PRNU/DSNU calibration state */
+static u32 vcam_prnu_gain = 18; /* PCE-safe default */
+static atomic64_t vcam_skip_cnt = ATOMIC64_INIT(0);
+static inline s32 vcam_shot_noise(u8 y, u32 seed)
+{
+	u32 amp = 1U + (y >> 6); /* scales ~sqrt(Y) in integer math */
+	s32 r = (s32)(vcam_hash(seed) & 7U) - 3;
+	return (r * (s32)amp) >> 2;
+}
+
 static bool vcam_infer_dim(struct vb2_buffer *vb, u32 *ow, u32 *oh, u32 *ostride)
 {
     u32 sz0 = vb->planes[0].bytesused ? vb->planes[0].bytesused : vb->planes[0].length;
@@ -127,6 +139,7 @@ static bool vcam_infer_dim(struct vb2_buffer *vb, u32 *ow, u32 *oh, u32 *ostride
 			}
 		}
 	}
+	atomic64_inc(&vcam_skip_cnt);
 	return false;
 }
 
