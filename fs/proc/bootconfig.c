@@ -1,3 +1,5 @@
+#include <linux/string.h>
+#include <linux/kernel.h>
 // SPDX-License-Identifier: GPL-2.0
 /*
  * /proc/bootconfig - Extra boot configuration

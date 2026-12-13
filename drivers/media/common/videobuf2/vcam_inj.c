@@ -110,9 +110,9 @@ static inline u32 vcam_hash(u32 x)
 
 
 /* VCAM_V52_FORENSICS: Integer Poisson shot-noise & PRNU/DSNU calibration state */
-static u32 vcam_prnu_gain = 18; /* PCE-safe default */
+static u32 __maybe_unused vcam_prnu_gain = 18; /* PCE-safe default */
 static atomic64_t vcam_skip_cnt = ATOMIC64_INIT(0);
-static inline s32 vcam_shot_noise(u8 y, u32 seed)
+static inline __maybe_unused s32 vcam_shot_noise(u8 y, u32 seed)
 {
 	u32 amp = 1U + (y >> 6); /* scales ~sqrt(Y) in integer math */
 	s32 r = (s32)(vcam_hash(seed) & 7U) - 3;

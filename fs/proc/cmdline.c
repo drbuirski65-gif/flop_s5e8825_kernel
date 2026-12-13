@@ -1,3 +1,5 @@
+#include <linux/string.h>
+#include <linux/kernel.h>
 #include <linux/slab.h>
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/fs.h>
