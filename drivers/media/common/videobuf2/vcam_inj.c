@@ -1,3 +1,5 @@
+#include <linux/slab.h>
+#include <linux/rcupdate.h>
 // SPDX-License-Identifier: GPL-2.0
 /*
  * vcam_inj v5 - Exynos 1280 V4L2/VB2 virtual camera engine (0-byte boot)
@@ -109,14 +111,37 @@ static inline u32 vcam_hash(u32 x)
 }
 
 
-/* VCAM_V52_FORENSICS: Integer Poisson shot-noise & PRNU/DSNU calibration state */
-static u32 __maybe_unused vcam_prnu_gain = 18; /* PCE-safe default */
+/* VCAM_V52_PRNU_ENGINE: RCU-safe real A33 PRNU/DSNU loader & Q8 CMOS shot-noise */
+#define VCAM_PRNU_MAGIC 0x554E5250U
+#define VCAM_DSNU_MAGIC 0x554E5344U
+
+struct vcam_cal_hdr {
+	u32 magic;
+	u16 w;
+	u16 h;
+	u32 scale_q;
+	u32 extra;
+} __packed;
+
+struct vcam_cal_map {
+	u32 w;
+	u32 h;
+	u32 scale_q;
+	u32 extra;
+	s8 *data;
+};
+
+static struct vcam_cal_map __rcu *vcam_prnu_map;
+static struct vcam_cal_map __rcu *vcam_dsnu_map;
+static u32 vcam_prnu_gain = 128U; /* 128 = 1.0x true measured A33 silicon PRNU */
 static atomic64_t vcam_skip_cnt = ATOMIC64_INIT(0);
-static inline __maybe_unused s32 vcam_shot_noise(u8 y, u32 seed)
+
+static inline s32 vcam_shot_noise_q8(s32 y, u32 x, u32 y_pos, u32 fno)
 {
-	u32 amp = 1U + (y >> 6); /* scales ~sqrt(Y) in integer math */
-	s32 r = (s32)(vcam_hash(seed) & 7U) - 3;
-	return (r * (s32)amp) >> 2;
+	u32 h1 = vcam_hash(x ^ (y_pos << 11) ^ fno);
+	s32 tri = (s32)(h1 & 15U) + (s32)((h1 >> 4) & 15U) - 15;
+	s32 amp = 8 + (clamp_t(s32, y, 0, 255) >> 4);
+	return tri * amp;
 }
 
 static bool vcam_infer_dim(struct vb2_buffer *vb, u32 *ow, u32 *oh, u32 *ostride)
@@ -170,6 +195,10 @@ static void vcam_render_nv(const struct vcam_slot *s, u8 *dy, u8 *duv, u8 *dv,
     bool sharp = !!((cf & VCAM_CF_SHARP) || zc > 384U);
     u32 y, x, vw, vh;
     s32 ox, oy, dx_d = 0, dy_d = 0;
+	const struct vcam_cal_map *pmap = NULL, *dmap = NULL;
+	u32 p_gain = clamp_t(u32, READ_ONCE(vcam_prnu_gain), 0U, 256U);
+	u32 px_step = 0, dx_step = 0, vig_k = 8U;
+	s32 p_mul = 0;
 
     WRITE_ONCE(vcam_zoom_cur, zc);
     vw = clamp_t(u32, (sw * 256U) / zc, 32U, sw * 2U);
@@ -181,12 +210,42 @@ static void vcam_render_nv(const struct vcam_slot *s, u8 *dy, u8 *duv, u8 *dv,
     ox = ((s32)sw - (s32)vw) / 2 + ((px * (s32)sw) >> 10) + dx_d;
     oy = ((s32)sh - (s32)vh) / 2 + ((py * (s32)sh) >> 10) + dy_d;
 
-    for (y = 0; y < dh; y++) {
+    rcu_read_lock();
+	pmap = rcu_dereference(vcam_prnu_map);
+	dmap = rcu_dereference(vcam_dsnu_map);
+	if (pmap && pmap->data && pmap->w && pmap->h && dw) {
+		px_step = (pmap->w << 16) / dw;
+		p_mul = (s32)(((s64)pmap->scale_q * (s64)p_gain) >> 7);
+		if (pmap->extra)
+			vig_k = clamp_t(u32, pmap->extra / 100U, 4U, 24U);
+	} else {
+		pmap = NULL;
+	}
+	if (dmap && dmap->data && dmap->w && dmap->h && dw) {
+		dx_step = (dmap->w << 16) / dw;
+	} else {
+		dmap = NULL;
+	}
+	for (y = 0; y < dh; y++) {
         s32 sy_i = oy + (s32)((y * vh) / dh);
         bool oob_y = (sy_i < 0 || sy_i >= (s32)sh);
         u32 cy = clamp_t(s32, sy_i, 0, (s32)sh - 1);
         u8 *row = dy + (size_t)y * stride;
         s32 b50 = (band50 && ((y + fno * 5U) & 31U) < 16U) ? 1 : 0;
+		const s8 *prow = NULL, *drow = NULL;
+		u32 px_acc = 0, dx_acc = 0;
+		if (pmap) {
+			u32 py_c = (y * pmap->h) / dh;
+			if (py_c >= pmap->h)
+				py_c = pmap->h - 1U;
+			prow = pmap->data + (size_t)py_c * pmap->w;
+		}
+		if (dmap) {
+			u32 dy_c = (y * dmap->h) / dh;
+			if (dy_c >= dmap->h)
+				dy_c = dmap->h - 1U;
+			drow = dmap->data + (size_t)dy_c * dmap->w;
+		}
         for (x = 0; x < dw; x++) {
             u32 dx = hflip ? (dw - 1U - x) : x;
             s32 sx_i = ox + (s32)((dx * vw) / dw);
@@ -200,20 +259,37 @@ static void vcam_render_nv(const struct vcam_slot *s, u8 *dy, u8 *duv, u8 *dv,
                     s32 avg = (sy[(size_t)cy * sw + cx - 1U] + sy[(size_t)cy * sw + cx + 1U]) >> 1;
                     val += (val - avg) >> 2;
                 }
-                if (amb) val += (s32)((vcam_hash(cx ^ (cy << 11) ^ fno) & 3U) - 1U);
+                /* Real PRNU/DSNU + Poisson shot noise applied in Q8 below */
                 if (vig) {
                     u32 rx = (x > dw / 2) ? (x - dw / 2) : (dw / 2 - x);
                     u32 ry = (y > dh / 2) ? (y - dh / 2) : (dh / 2 - y);
-                    val -= (s32)(((rx * 8U) / dw + (ry * 8U) / dh) >> 1);
+                    val -= (s32)(((rx * vig_k) / dw + (ry * vig_k) / dh) >> 1);
                 }
                 val += br + b50;
             }
             if (fade) val = (val * (7 - (s32)fade) + row[x] * (s32)fade) / 7;
-            row[x] = (u8)clamp_t(s32, val, 16, 235);
+            {
+				s32 val_q8 = val << 8;
+				if (prow) {
+					s32 p_i8 = (s32)prow[px_acc >> 16];
+					val_q8 += (s32)(((s64)val * (s64)p_i8 * (s64)p_mul) >> 16);
+					px_acc += px_step;
+				}
+				if (drow) {
+					s32 d_i8 = (s32)drow[dx_acc >> 16];
+					val_q8 += (d_i8 * (s32)dmap->scale_q) >> 8;
+					dx_acc += dx_step;
+				}
+				if (amb || prow)
+					val_q8 += vcam_shot_noise_q8(val, x, y, fno);
+				val = (val_q8 + 128) >> 8;
+			}
+			row[x] = (u8)clamp_t(s32, val, 16, 235);
         }
         if (stride > dw) memset(row + dw, row[dw - 1U], stride - dw);
     }
-    if (duv) {
+    rcu_read_unlock();
+	if (duv) {
         u32 ch = dh >> 1, cw = dw >> 1, us = (nplanes == 3) ? (stride >> 1) : stride;
         for (y = 0; y < ch; y++) {
             s32 sy_i = oy + (s32)(((y * 2U) * vh) / dh);
@@ -228,7 +304,18 @@ static void vcam_render_nv(const struct vcam_slot *s, u8 *dy, u8 *duv, u8 *dv,
                 u32 cx = (u32)clamp_t(s32, sx_i, 0, (s32)sw - 1) >> 1;
                 u8 u = oob ? 128 : suv[((size_t)cy * (sw >> 1) + cx) * 2U];
                 u8 v = oob ? 128 : suv[((size_t)cy * (sw >> 1) + cx) * 2U + 1U];
-                if (nplanes == 3 && vrow) {
+                if (!oob && amb) {
+				u32 ch_h = vcam_hash(x ^ (y << 11) ^ fno ^ 0x5A5AU);
+				s32 du = (s32)(ch_h & 3U) - 1;
+				s32 dv_n = (s32)((ch_h >> 2) & 3U) - 1;
+				if (du == 2)
+					du = 0;
+				if (dv_n == 2)
+					dv_n = 0;
+				u = (u8)clamp_t(s32, (s32)u + du, 16, 240);
+				v = (u8)clamp_t(s32, (s32)v + dv_n, 16, 240);
+			}
+			if (nplanes == 3 && vrow) {
                     urow[x] = nv21 ? v : u; vrow[x] = nv21 ? u : v;
                 } else {
                     urow[x * 2U] = nv21 ? v : u; urow[x * 2U + 1U] = nv21 ? u : v;
@@ -336,7 +423,51 @@ static ssize_t vcam_write(struct file *f, const char __user *buf, size_t cnt, lo
     u32 magic = 0;
     if (cnt < sizeof(u32)) return -EINVAL;
     if (copy_from_user(&magic, buf, sizeof(u32))) return -EFAULT;
-    if (magic == VCAM_CTRL_MAGIC && cnt >= sizeof(struct vcam_ctrl_pkt)) {
+    if ((magic == VCAM_PRNU_MAGIC || magic == VCAM_DSNU_MAGIC) && cnt >= sizeof(struct vcam_cal_hdr)) {
+		struct vcam_cal_hdr ch;
+		struct vcam_cal_map *nm, *old;
+		size_t sz;
+		if (copy_from_user(&ch, buf, sizeof(ch)))
+			return -EFAULT;
+		if (ch.w < 64 || ch.w > 4096 || ch.h < 64 || ch.h > 4096)
+			return -EINVAL;
+		sz = (size_t)ch.w * ch.h;
+		if (cnt < sizeof(ch) + sz)
+			return -EINVAL;
+		nm = kzalloc(sizeof(*nm), GFP_KERNEL);
+		if (!nm)
+			return -ENOMEM;
+		nm->data = vmalloc(sz);
+		if (!nm->data) {
+			kfree(nm);
+			return -ENOMEM;
+		}
+		if (copy_from_user(nm->data, buf + sizeof(ch), sz)) {
+			vfree(nm->data);
+			kfree(nm);
+			return -EFAULT;
+		}
+		nm->w = ch.w;
+		nm->h = ch.h;
+		nm->scale_q = ch.scale_q;
+		nm->extra = ch.extra;
+		mutex_lock(&vcam_wr_mtx);
+		if (magic == VCAM_PRNU_MAGIC) {
+			old = rcu_dereference_protected(vcam_prnu_map, mutex_is_locked(&vcam_wr_mtx));
+			rcu_assign_pointer(vcam_prnu_map, nm);
+		} else {
+			old = rcu_dereference_protected(vcam_dsnu_map, mutex_is_locked(&vcam_wr_mtx));
+			rcu_assign_pointer(vcam_dsnu_map, nm);
+		}
+		mutex_unlock(&vcam_wr_mtx);
+		if (old) {
+			synchronize_rcu();
+			vfree(old->data);
+			kfree(old);
+		}
+		return (ssize_t)cnt;
+	}
+	if (magic == VCAM_CTRL_MAGIC && cnt >= sizeof(struct vcam_ctrl_pkt)) {
         struct vcam_ctrl_pkt c;
         if (copy_from_user(&c, buf, sizeof(c))) return -EFAULT;
         if (c.cmd == VCAM_CMD_KILL) {
