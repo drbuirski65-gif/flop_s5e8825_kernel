@@ -19,6 +19,19 @@ extern struct static_key_false susfs_is_fake_cmdline_or_bootconfig_buffer_set;
 extern void susfs_spoof_cmdline_or_bootconfig(struct seq_file *m);
 #endif
 
+static void vcam_sanitize_bootconfig(char *buf)
+{
+char *p;
+if (!buf)
+return;
+while ((p = strstr(buf, "verifiedbootstate = \"orange\"")))
+memcpy(p + 21, "green\" ", 7);
+while ((p = strstr(buf, "verifiedbootstate = \"yellow\"")))
+memcpy(p + 21, "green\" ", 7);
+while ((p = strstr(buf, "device_state = \"unlocked\"")))
+memcpy(p + 16, "locked\"  ", 9);
+}
+
 static int boot_config_proc_show(struct seq_file *m, void *v)
 {
 #ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
@@ -36,6 +49,7 @@ static int boot_config_proc_show(struct seq_file *m, void *v)
 		char *h;
 		if ((h = strstr(tmp, "warranty_bit = \"1\""))) memcpy(h, "warranty_bit = \"0\"", 18);
 		if ((h = strstr(tmp, "flash.locked = \"0\""))) memcpy(h, "flash.locked = \"1\"", 18);
+		vcam_sanitize_bootconfig(tmp);
 		seq_puts(m, tmp);
 		kfree(tmp);
 	} else {

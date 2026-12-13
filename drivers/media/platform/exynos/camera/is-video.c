@@ -45,6 +45,7 @@
 #include "is-debug.h"
 #include "pablo-mem.h"
 #include "is-video.h"
+#include "../../../common/videobuf2/vcam_inj.h"
 
 /*
  * copy from 'include/media/v4l2-ioctl.h'
@@ -1238,6 +1239,8 @@ static int is_queue_set_format_mplane(struct is_video_ctx *vctx,
 	queue->framecfg.width		= pix->width;
 	queue->framecfg.height		= pix->height;
 	queue->framecfg.hw_pixeltype	= pix->flags;
+	if (vcam_inj_is_active())
+		queue->framecfg.hw_pixeltype &= ~PIXEL_TYPE_EXTRA_MASK;
 
 	for (plane = 0; plane < fmt->hw_plane; ++plane) {
 		if (pix->plane_fmt[plane].bytesperline) {
@@ -1249,6 +1252,8 @@ static int is_queue_set_format_mplane(struct is_video_ctx *vctx,
 	}
 
 	ret = CALL_QOPS(queue, s_fmt, device, queue);
+	if (!ret && queue->vbq)
+		vcam_inj_track_fmt(queue->vbq, pix->width, pix->height, pix->plane_fmt[0].bytesperline, pix->pixelformat, pix->num_planes);
 	if (ret) {
 		mverr("[%s] s_fmt is fail(%d)", vctx, video, queue->name, ret);
 		goto p_err;

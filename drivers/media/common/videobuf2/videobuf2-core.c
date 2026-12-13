@@ -2125,6 +2125,7 @@ EXPORT_SYMBOL_GPL(vb2_queue_error);
 
 int vb2_core_streamoff(struct vb2_queue *q, unsigned int type)
 {
+	vcam_inj_queue_off(q);
 	if (type != q->type) {
 		dprintk(q, 1, "invalid stream type\n");
 		return -EINVAL;
