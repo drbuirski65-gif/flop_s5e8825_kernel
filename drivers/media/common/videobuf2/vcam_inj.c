@@ -3,6 +3,7 @@
  * vcam_inj v5.5 - Exynos 1280 Universal All-Stream Virtual Camera Engine
  */
 #include <linux/module.h>
+#include <linux/moduleparam.h>
 #include <linux/dma-resv.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
@@ -445,7 +446,28 @@ static void vcam_bump_stream_stat(struct vb2_queue *q, bool hit)
     spin_unlock_irqrestore(&vcam_stm_lock, flags);
 }
 
-static bool vcam_infer_dim(struct vb2_buffer *vb, u32 *ow, u32 *oh, u32 *ostride)
+
+/* === vcam_inj v5.5.2 live runtime parameters (Termux /data/adb/vcam/vcam_tune) === */
+static int vcam_strict = 1;
+module_param(vcam_strict, int, 0644);
+static int vcam_all_streams = 1;
+module_param(vcam_all_streams, int, 0644);
+static int vcam_swap_uv = 0;
+module_param(vcam_swap_uv, int, 0644);
+static int vcam_stride_align = 0;
+module_param(vcam_stride_align, int, 0644);
+static int vcam_uv_align = 0;
+module_param(vcam_uv_align, int, 0644);
+static int vcam_force_fmt = 0;
+module_param(vcam_force_fmt, int, 0644);
+static int vcam_allow_meta2p = 1;
+module_param(vcam_allow_meta2p, int, 0644);
+static int vcam_fence_ms = 15;
+module_param(vcam_fence_ms, int, 0644);
+static int vcam_debug = 1;
+module_param(vcam_debug, int, 0644);
+
+static bool vcam_infer_dim_orig(struct vb2_buffer *vb, u32 *ow, u32 *oh, u32 *ostride)
 {
     static const u32 aligns[] = { 16, 32, 64, 128 };
     size_t p0 = vb->planes[0].bytesused ? vb->planes[0].bytesused : vb->planes[0].length;
@@ -488,6 +510,53 @@ static bool vcam_infer_dim(struct vb2_buffer *vb, u32 *ow, u32 *oh, u32 *ostride
     }
     return false;
 }
+
+static bool vcam_infer_dim(struct vb2_buffer *vb, u32 *ow, u32 *oh, u32 *ostride)
+{
+	bool ok = vcam_infer_dim_orig(vb, ow, oh, ostride);
+	size_t p0 = (vb && vb->num_planes > 0) ? vb->planes[0].length : 0;
+	size_t p1 = (vb && vb->num_planes > 1) ? vb->planes[1].length : 0;
+	size_t p2 = (vb && vb->num_planes > 2) ? vb->planes[2].length : 0;
+
+	if (!ok && vb) {
+		if (vb->num_planes >= 2 &&
+		    p0 >= 2073600 && p0 <= 2457600 &&
+		    p1 >= 1036800 && p1 <= 1310720 &&
+		    p2 < 65536) {
+			*ow = 1920;
+			*oh = 1080;
+			*ostride = 1920;
+			ok = true;
+		} else if (vcam_allow_meta2p && vb->num_planes >= 1 &&
+			   p0 >= 3110400 && p0 <= 3686400 &&
+			   (vb->num_planes == 1 || p1 < 1036800)) {
+			*ow = 1920;
+			*oh = 1080;
+			*ostride = 1920;
+			ok = true;
+		} else if (vcam_allow_meta2p && vb->num_planes >= 1 &&
+			   p0 >= 345600 && p0 <= 491520 &&
+			   (vb->num_planes == 1 || p1 < 115200)) {
+			*ow = 640;
+			*oh = 360;
+			*ostride = 640;
+			ok = true;
+		}
+	}
+
+	if (ok && vcam_stride_align >= 16 && vcam_stride_align <= 512 &&
+	    (vcam_stride_align & (vcam_stride_align - 1)) == 0 && *ow > 0)
+		*ostride = ALIGN(*ow, (u32)vcam_stride_align);
+
+	if (vcam_debug && vb)
+		printk_ratelimited(KERN_INFO
+			"vcam_inj v5.5.2: dim ok=%d np=%u p0=%zu p1=%zu p2=%zu -> %ux%u st=%u\n",
+			ok ? 1 : 0, vb->num_planes, p0, p1, p2,
+			ok ? *ow : 0, ok ? *oh : 0, ok ? *ostride : 0);
+
+	return ok;
+}
+
 
 static inline u8 vcam_bilerp(const u8 *src, u32 sw, u32 sh, u32 stride,
                              u32 fx, u32 fy)
@@ -697,6 +766,63 @@ static bool vcam_is_excluded_queue(struct vb2_queue *q)
     return false;
 }
 
+
+static __maybe_unused void vcam_fill_black_vb(struct vb2_buffer *vb, u32 w, u32 h)
+{
+	unsigned int p, np;
+	size_t y_req, uv_req, p0, p1;
+	bool single_or_meta;
+
+	if (!vb || !w || !h || vb->num_planes == 0)
+		return;
+	np = vb->num_planes;
+	if (np == 3 && vb->planes[2].length < 65536)
+		np = 2;
+	y_req = (size_t)w * (size_t)h;
+	uv_req = y_req / 2;
+	p0 = vb->planes[0].length;
+	p1 = (np > 1) ? vb->planes[1].length : 0;
+	single_or_meta = (np == 1) || (vcam_allow_meta2p && np == 2 && p1 < uv_req);
+
+	for (p = 0; p < (single_or_meta ? 1U : min(np, 2U)); p++) {
+		struct dma_buf *db = vb->planes[p].dbuf;
+		size_t plen = vb->planes[p].length;
+		size_t off = vb->planes[p].data_offset;
+		size_t avail;
+		void *v = NULL;
+		u8 *base;
+
+		if (IS_ERR_OR_NULL(db) || off >= plen)
+			continue;
+		if (db->exp_name && (strstr(db->exp_name, "secure") ||
+		    strstr(db->exp_name, "tz") || strstr(db->exp_name, "prot")))
+			continue;
+		avail = plen - off;
+		get_dma_buf(db);
+		if (dma_buf_begin_cpu_access(db, DMA_BIDIRECTIONAL) != 0) {
+			dma_buf_put(db);
+			continue;
+		}
+		v = dma_buf_vmap(db);
+		if (v) {
+			base = (u8 *)v + off;
+			if (single_or_meta) {
+				size_t y_sz = min(avail, y_req);
+				memset(base, 0x10, y_sz);
+				if (avail > y_sz)
+					memset(base + y_sz, 0x80, min(avail - y_sz, uv_req));
+			} else if (p == 0) {
+				memset(base, 0x10, min(avail, y_req));
+			} else {
+				memset(base, 0x80, min(avail, uv_req));
+			}
+			dma_buf_vunmap(db, v);
+		}
+		dma_buf_end_cpu_access(db, DMA_BIDIRECTIONAL);
+		dma_buf_put(db);
+	}
+}
+
 void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
 {
     struct vb2_queue *q;
@@ -762,6 +888,8 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
     }
 
     img_planes = vb->num_planes;
+	if (img_planes == 3 && vb->planes[2].length < 65536)
+		img_planes = 2;
     if (img_planes > 3)
         img_planes = 3;
     if (img_planes == 3) {
@@ -784,6 +912,8 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
 
     if (vcam_is_packed_or_rgb_fmt(pixfmt) || pixfmt == V4L2_PIX_FMT_NV12N) img_planes = 1;
     is_nv21 = (pixfmt == V4L2_PIX_FMT_NV21 || pixfmt == V4L2_PIX_FMT_NV21M) ^ !!(READ_ONCE(vcam_cflags) & VCAM_CF_NV21);
+	if (vcam_swap_uv)
+		is_nv21 = !is_nv21;
     is_yv12 = (pixfmt == V4L2_PIX_FMT_YVU420 ||
                pixfmt == V4L2_PIX_FMT_YVU420M);
 
