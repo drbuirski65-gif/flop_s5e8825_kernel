@@ -28,6 +28,48 @@
 #include <media/videobuf2-core.h>
 #include <media/videobuf2-v4l2.h>
 #include "vcam_inj.h"
+#include <linux/poll.h>
+#include <linux/wait.h>
+#include <linux/sched.h>
+#ifndef V4L2_PIX_FMT_NV12N
+#define V4L2_PIX_FMT_NV12N v4l2_fourcc('N','N','1','2')
+#endif
+#ifndef V4L2_PIX_FMT_P010
+#define V4L2_PIX_FMT_P010 v4l2_fourcc('P','0','1','0')
+#endif
+#ifndef V4L2_PIX_FMT_YUYV
+#define V4L2_PIX_FMT_YUYV v4l2_fourcc('Y','U','Y','V')
+#endif
+#ifndef V4L2_PIX_FMT_UYVY
+#define V4L2_PIX_FMT_UYVY v4l2_fourcc('U','Y','V','Y')
+#endif
+#ifndef V4L2_PIX_FMT_YVYU
+#define V4L2_PIX_FMT_YVYU v4l2_fourcc('Y','V','Y','U')
+#endif
+#ifndef V4L2_PIX_FMT_VYUY
+#define V4L2_PIX_FMT_VYUY v4l2_fourcc('V','Y','U','Y')
+#endif
+#ifndef V4L2_PIX_FMT_RGB24
+#define V4L2_PIX_FMT_RGB24 v4l2_fourcc('R','G','B','3')
+#endif
+#ifndef V4L2_PIX_FMT_BGR24
+#define V4L2_PIX_FMT_BGR24 v4l2_fourcc('B','G','R','3')
+#endif
+#ifndef V4L2_PIX_FMT_RGBA32
+#define V4L2_PIX_FMT_RGBA32 v4l2_fourcc('A','B','2','4')
+#endif
+#ifndef V4L2_PIX_FMT_BGRA32
+#define V4L2_PIX_FMT_BGRA32 v4l2_fourcc('R','A','2','4')
+#endif
+#ifndef V4L2_PIX_FMT_ABGR32
+#define V4L2_PIX_FMT_ABGR32 v4l2_fourcc('A','R','2','4')
+#endif
+#ifndef V4L2_PIX_FMT_XBGR32
+#define V4L2_PIX_FMT_XBGR32 v4l2_fourcc('X','R','2','4')
+#endif
+#ifndef V4L2_PIX_FMT_GREY
+#define V4L2_PIX_FMT_GREY v4l2_fourcc('G','R','E','Y')
+#endif
 
 #define VCAM_ABI_VER 53U
 #define VCAM_CTRL_MAGIC 0x56434D32U
@@ -53,10 +95,16 @@
 #define VCAM_CF_ROT90 (1U << 5)
 #define VCAM_CF_ROT180 (1U << 6)
 #define VCAM_CF_ROT270 (1U << 7)
+#define VCAM_CF_FIT (1U << 8)
+#define VCAM_CF_AUTOROT (1U << 9)
+#define VCAM_CF_VFLIP (1U << 10)
+#define VCAM_CF_LIVENESS (1U << 11)
+#define VCAM_CF_HOLD_LAST (1U << 12)
+#define VCAM_CF_FORCE_8B (1U << 13)
 
 #define VCAM_SLOTS 3
-#define VCAM_MAX_STREAMS 32
-#define VCAM_MAX_DIM 4608U
+#define VCAM_MAX_STREAMS 64
+#define VCAM_MAX_DIM 8192U
 #define VCAM_MIN_DIM 64U
 #define VCAM_MAX_PAYLOAD (32U * 1024U * 1024U)
 #define VCAM_LOG_SLOTS 24
@@ -195,11 +243,68 @@ static inline u8 vcam_clamp_y(int v, bool bt709)
     return (u8)(v < lo ? lo : (v > hi ? hi : v));
 }
 
+static DECLARE_WAIT_QUEUE_HEAD(vcam_waitq);
+static atomic_t vcam_req_seq = ATOMIC_INIT(1);
+static atomic64_t vcam_sk_off = ATOMIC64_INIT(0), vcam_sk_atomic = ATOMIC64_INIT(0);
+static atomic64_t vcam_sk_vmap = ATOMIC64_INIT(0), vcam_sk_null = ATOMIC64_INIT(0), vcam_sk_len = ATOMIC64_INIT(0);
+
+static inline u8 vcam_clamp_u8(int v) { return v < 0 ? 0 : (v > 255 ? 255 : (u8)v); }
+static bool vcam_is_packed_or_rgb_fmt(u32 f) {
+    return f==V4L2_PIX_FMT_YUYV||f==V4L2_PIX_FMT_UYVY||f==V4L2_PIX_FMT_YVYU||f==V4L2_PIX_FMT_VYUY||
+           f==V4L2_PIX_FMT_RGB24||f==V4L2_PIX_FMT_BGR24||f==V4L2_PIX_FMT_RGBA32||f==V4L2_PIX_FMT_BGRA32||
+           f==V4L2_PIX_FMT_ABGR32||f==V4L2_PIX_FMT_XBGR32||f==V4L2_PIX_FMT_GREY;
+}
+static u32 vcam_min_bpp(u32 f) {
+    if (f==V4L2_PIX_FMT_RGBA32||f==V4L2_PIX_FMT_BGRA32||f==V4L2_PIX_FMT_ABGR32||f==V4L2_PIX_FMT_XBGR32) return 4;
+    if (f==V4L2_PIX_FMT_RGB24||f==V4L2_PIX_FMT_BGR24) return 3;
+    if (f==V4L2_PIX_FMT_P010||f==V4L2_PIX_FMT_YUYV||f==V4L2_PIX_FMT_UYVY||f==V4L2_PIX_FMT_YVYU||f==V4L2_PIX_FMT_VYUY) return 2;
+    return 1;
+}
+static const char *vcam_ratio_str(u32 w, u32 h) {
+    u32 r; if (!w || !h) return "NONE";
+    r = (w * 100U) / h;
+    if (r>=95&&r<=105) return "1:1"; if (r>=172&&r<=183) return "16:9";
+    if (r>=52&&r<=60) return "9:16"; if (r>=128&&r<=138) return "4:3";
+    if (r>=71&&r<=79) return "3:4";  if (r>=200||r<=50) return "FULL";
+    return "CUST";
+}
+static bool vcam_is_non_yuv_fmt(u32 f)
+{
+    if (!f)
+        return false;
+    return f == 0x20493859 || /* Y8I  */
+           f == 0x43434270 || /* pBCC */
+           f == 0x30314742 || /* BG10 */
+           f == 0x30314247 || /* GB10 */
+           f == 0x30314752 || /* RG10 */
+           f == 0x30314142 || /* BA10 */
+           f == 0x4745504a || /* JPEG */
+           f == 0x47504a4d || /* MJPG */
+           (f & 0xff) == 'p'; /* packed Bayer */
+}
+
+static bool vcam_should_log_skip(void)
+{
+    static atomic_t burst = ATOMIC_INIT(8);
+    static unsigned long last_jiff;
+    unsigned long now = jiffies;
+
+    if (atomic_read(&burst) > 0 && atomic_dec_return(&burst) >= 0) {
+        WRITE_ONCE(last_jiff, now);
+        return true;
+    }
+    if (time_after(now, READ_ONCE(last_jiff) + HZ)) {
+        WRITE_ONCE(last_jiff, now);
+        return true;
+    }
+    return false;
+}
+
 void vcam_inj_track_fmt(struct vb2_queue *q, u32 w, u32 h,
                         u32 stride, u32 pixfmt, u32 num_planes)
 {
     unsigned long flags;
-    int i, empty = -1, oldest = 0;
+    int i, empty = -1, stale_raw = -1, oldest = 0;
 
     if (!q || w < VCAM_MIN_DIM || h < VCAM_MIN_DIM ||
         w > VCAM_MAX_DIM || h > VCAM_MAX_DIM)
@@ -223,11 +328,14 @@ void vcam_inj_track_fmt(struct vb2_queue *q, u32 w, u32 h,
         }
         if (!vcam_streams[i].q && empty < 0)
             empty = i;
+        if (vcam_streams[i].q && !vcam_streams[i].active &&
+            vcam_is_non_yuv_fmt(vcam_streams[i].pixfmt) && stale_raw < 0)
+            stale_raw = i;
         if (time_before(vcam_streams[i].last_jiffies,
                         vcam_streams[oldest].last_jiffies))
             oldest = i;
     }
-    i = (empty >= 0) ? empty : oldest;
+    i = (empty >= 0) ? empty : (stale_raw >= 0 ? stale_raw : oldest);
     memset(&vcam_streams[i], 0, sizeof(vcam_streams[i]));
     vcam_streams[i].q = q;
     vcam_streams[i].w = w;
@@ -239,6 +347,7 @@ void vcam_inj_track_fmt(struct vb2_queue *q, u32 w, u32 h,
     vcam_streams[i].fade = 6;
     vcam_streams[i].last_jiffies = jiffies;
     spin_unlock_irqrestore(&vcam_stm_lock, flags);
+    if (!vcam_is_non_yuv_fmt(pixfmt)) { atomic_inc(&vcam_req_seq); wake_up_interruptible(&vcam_waitq); }
 }
 EXPORT_SYMBOL_GPL(vcam_inj_track_fmt);
 
@@ -258,8 +367,21 @@ void vcam_inj_queue_off(struct vb2_queue *q)
         }
     }
     spin_unlock_irqrestore(&vcam_stm_lock, flags);
+    atomic_inc(&vcam_req_seq); wake_up_interruptible(&vcam_waitq);
 }
 EXPORT_SYMBOL_GPL(vcam_inj_queue_off);
+
+void vcam_inj_queue_release(struct vb2_queue *q)
+{
+    unsigned long flags; int i;
+    if (!q) return;
+    spin_lock_irqsave(&vcam_stm_lock, flags);
+    for (i = 0; i < VCAM_MAX_STREAMS; i++)
+        if (vcam_streams[i].q == q) { memset(&vcam_streams[i], 0, sizeof(vcam_streams[i])); break; }
+    spin_unlock_irqrestore(&vcam_stm_lock, flags);
+    atomic_inc(&vcam_req_seq); wake_up_interruptible(&vcam_waitq);
+}
+EXPORT_SYMBOL_GPL(vcam_inj_queue_release);
 
 static bool vcam_lookup_stream(struct vb2_queue *q, u32 *ow, u32 *oh,
                                u32 *ostride, u32 *opixfmt, u8 *ofade)
@@ -366,165 +488,182 @@ static inline u8 vcam_bilerp(const u8 *src, u32 sw, u32 sh, u32 stride,
 }
 
 static void vcam_render_nv(const struct vcam_slot *s, u8 *dy, u8 *duv, u8 *dv,
-                           u32 dw, u32 dh, u32 dst_stride, u32 dst_uv_stride,
-                           u32 nplanes, u32 frame_id, u8 fade, bool is_nv21,
-                           bool is_yv12)
+    u32 dw, u32 dh, u32 dst_stride, u32 dst_uv_stride, u32 nplanes,
+    u32 frame_id, u8 fade, bool is_nv21, bool is_yv12)
 {
-    u32 sw = s->w, sh = s->h;
-    const u8 *sy = s->nv12;
-    const u8 *suv = s->nv12 + (size_t)sw * sh;
-    u32 cflags = READ_ONCE(vcam_cflags);
-    u32 zoom = READ_ONCE(vcam_zoom_cur);
-    s32 pan_x = READ_ONCE(vcam_pan_x);
-    s32 pan_y = READ_ONCE(vcam_pan_y);
-    s32 bright = READ_ONCE(vcam_bright);
-    bool hflip = !!(cflags & VCAM_CF_HFLIP);
-    bool vig = !!(cflags & VCAM_CF_VIGNETTE);
-    bool band50 = !!(cflags & VCAM_CF_BAND50);
-    bool sharp = !!(cflags & VCAM_CF_SHARP);
-    bool bt709 = !!(s->flags & VCAM_F_BT709);
-    u32 eff_dw = dw, eff_dh = dh;
-    u32 crop_w, crop_h, win_w, win_h;
+    u32 sw = s->w, sh = s->h, cflags = READ_ONCE(vcam_cflags);
+    const u8 *sy = s->nv12, *suv = s->nv12 + (size_t)sw * sh;
+    u32 rot = cflags & (VCAM_CF_ROT90 | VCAM_CF_ROT180 | VCAM_CF_ROT270);
+    u32 zoom = READ_ONCE(vcam_zoom_cur), eff_dw = dw, eff_dh = dh;
+    s32 pan_x = READ_ONCE(vcam_pan_x), pan_y = READ_ONCE(vcam_pan_y), bright = READ_ONCE(vcam_bright);
+    bool hflip = !!(cflags & VCAM_CF_HFLIP), vflip = !!(cflags & VCAM_CF_VFLIP), fit = !!(cflags & VCAM_CF_FIT);
+    bool vig = !!(cflags & VCAM_CF_VIGNETTE), band50 = !!(cflags & VCAM_CF_BAND50), sharp = !!(cflags & VCAM_CF_SHARP);
+    bool liveness = !!(cflags & VCAM_CF_LIVENESS), bt709 = !!(s->flags & VCAM_F_BT709), src_nv21 = !!(s->flags & VCAM_F_NV21);
+    bool fast_nn;
+    u32 crop_w, crop_h, win_w, win_h, box_w, box_h, pad_x = 0, pad_y = 0, step_x, step_y, x, y;
     s32 base_x, base_y;
-    u32 x, y;
     struct vcam_cal_map *prnu, *dsnu;
+    u32 prnu_sx = 0, prnu_sy = 0, dsnu_sx = 0, dsnu_sy = 0;
     int ae_drift;
 
-    if (cflags & (VCAM_CF_ROT90 | VCAM_CF_ROT270)) {
-        eff_dw = dh;
-        eff_dh = dw;
-    }
-
-    if ((u64)sw * eff_dh > (u64)eff_dw * sh) {
-        crop_h = sh;
-        crop_w = (u32)div_u64((u64)sh * eff_dw, eff_dh);
-    } else if ((u64)sw * eff_dh < (u64)eff_dw * sh) {
-        crop_w = sw;
-        crop_h = (u32)div_u64((u64)sw * eff_dh, eff_dw);
-    } else {
-        crop_w = sw;
-        crop_h = sh;
-    }
-    if (crop_w < 16) crop_w = 16;
-    if (crop_h < 16) crop_h = 16;
-
+    if (s->flags & VCAM_F_STATIC) fade = 0;
+    if (!rot && (cflags & VCAM_CF_AUTOROT) && ((sw > sh) != (dw > dh))) rot = VCAM_CF_ROT90;
+    if (rot & (VCAM_CF_ROT90 | VCAM_CF_ROT270)) { eff_dw = dh; eff_dh = dw; }
     if (zoom < 192) zoom = 192;
     if (zoom > 1024) zoom = 1024;
-    win_w = (crop_w * 256U) / zoom;
-    win_h = (crop_h * 256U) / zoom;
-    if (win_w > sw) win_w = sw;
-    if (win_h > sh) win_h = sh;
-    if (win_w < 16) win_w = 16;
-    if (win_h < 16) win_h = 16;
 
-    base_x = (s32)(sw - win_w) / 2 + (pan_x * (s32)win_w) / 512;
-    base_y = (s32)(sh - win_h) / 2 + (pan_y * (s32)win_h) / 512;
-    if (base_x < 0) base_x = 0;
-    if (base_y < 0) base_y = 0;
-    if (base_x + (s32)win_w > (s32)sw) base_x = (s32)(sw - win_w);
-    if (base_y + (s32)win_h > (s32)sh) base_y = (s32)(sh - win_h);
+    if (!rot && !hflip && !vflip && !fit && !vig && !band50 && !sharp && !bright && !fade && !liveness &&
+        zoom == 256 && !pan_x && !pan_y && sw == dw && sh == dh && nplanes <= 2 && src_nv21 == is_nv21) {
+        rcu_read_lock(); prnu = rcu_dereference(vcam_prnu_map); dsnu = rcu_dereference(vcam_dsnu_map); rcu_read_unlock();
+        if (!prnu && !dsnu) {
+            for (y = 0; y < dh; y++) memcpy(dy + (size_t)y * dst_stride, sy + (size_t)y * sw, dw);
+            for (y = 0; y < (dh >> 1); y++) memcpy(duv + (size_t)y * dst_uv_stride, suv + (size_t)y * sw, dw);
+            return;
+        }
+    }
 
-    ae_drift = ((int)((frame_id % 180U)) - 90);
-    if (ae_drift < 0) ae_drift = -ae_drift;
-    ae_drift = (ae_drift - 45) / 22;
+    box_w = eff_dw; box_h = eff_dh;
+    if (fit) {
+        if ((u64)sw * eff_dh > (u64)eff_dw * sh) { box_h = (u32)div_u64((u64)eff_dw * sh, sw); }
+        else { box_w = (u32)div_u64((u64)eff_dh * sw, sh); }
+        box_w = clamp_t(u32, box_w, 16, eff_dw); box_h = clamp_t(u32, box_h, 16, eff_dh);
+        pad_x = (eff_dw - box_w) >> 1; pad_y = (eff_dh - box_h) >> 1;
+        win_w = sw; win_h = sh; base_x = 0; base_y = 0;
+    } else {
+        if ((u64)sw * eff_dh > (u64)eff_dw * sh) { crop_h = sh; crop_w = (u32)div_u64((u64)sh * eff_dw, eff_dh); }
+        else if ((u64)sw * eff_dh < (u64)eff_dw * sh) { crop_w = sw; crop_h = (u32)div_u64((u64)sw * eff_dh, eff_dw); }
+        else { crop_w = sw; crop_h = sh; }
+        if (crop_w < 16) crop_w = 16; if (crop_h < 16) crop_h = 16;
+        win_w = clamp_t(u32, (crop_w * 256U) / zoom, 16, sw);
+        win_h = clamp_t(u32, (crop_h * 256U) / zoom, 16, sh);
+        base_x = clamp_t(s32, (s32)(sw - win_w) / 2 + (pan_x * (s32)win_w) / 512, 0, (s32)(sw - win_w));
+        base_y = clamp_t(s32, (s32)(sh - win_h) / 2 + (pan_y * (s32)win_h) / 512, 0, (s32)(sh - win_h));
+    }
+
+    step_x = (u32)div_u64((u64)win_w << 16, box_w); step_y = (u32)div_u64((u64)win_h << 16, box_h);
+    fast_nn = ((u64)dw * dh > 2073600ULL) || (READ_ONCE(vcam_render_us) > 25000ULL);
+    ae_drift = ((int)((frame_id % 180U)) - 90); if (ae_drift < 0) ae_drift = -ae_drift;
+    ae_drift = liveness ? ((ae_drift - 45) / 22) : 0;
 
     rcu_read_lock();
-    prnu = rcu_dereference(vcam_prnu_map);
-    dsnu = rcu_dereference(vcam_dsnu_map);
+    prnu = rcu_dereference(vcam_prnu_map); dsnu = rcu_dereference(vcam_dsnu_map);
+    if (prnu && prnu->data && prnu->w && prnu->h) { prnu_sx = (u32)div_u64((u64)prnu->w << 16, eff_dw); prnu_sy = (u32)div_u64((u64)prnu->h << 16, eff_dh); }
+    if (dsnu && dsnu->data && dsnu->w && dsnu->h) { dsnu_sx = (u32)div_u64((u64)dsnu->w << 16, eff_dw); dsnu_sy = (u32)div_u64((u64)dsnu->h << 16, eff_dh); }
 
     for (y = 0; y < dh; y++) {
         u8 *row = dy + (size_t)y * dst_stride;
         u32 rseed = vcam_hash(frame_id * 1315423911U ^ y);
         int band = band50 ? (((int)((y + frame_id * 3) & 31) - 16) >> 3) : 0;
-
+        if ((y & 63U) == 63U && !in_atomic() && !irqs_disabled()) { rcu_read_unlock(); cond_resched(); rcu_read_lock(); prnu = rcu_dereference(vcam_prnu_map); dsnu = rcu_dereference(vcam_dsnu_map); }
         for (x = 0; x < dw; x++) {
-            u32 lx = x, ly = y, fx, fy;
-            int val, noise;
-
-            if (cflags & VCAM_CF_ROT90) {
-                lx = y; ly = dw - 1 - x;
-            } else if (cflags & VCAM_CF_ROT180) {
-                lx = dw - 1 - x; ly = dh - 1 - y;
-            } else if (cflags & VCAM_CF_ROT270) {
-                lx = dh - 1 - y; ly = x;
-            }
-            if (hflip)
-                lx = eff_dw - 1 - lx;
-
-            fx = ((u32)base_x << 8) + (u32)div_u64((u64)lx * (win_w << 8), eff_dw);
-            fy = ((u32)base_y << 8) + (u32)div_u64((u64)ly * (win_h << 8), eff_dh);
-            val = (int)vcam_bilerp(sy, sw, sh, sw, fx, fy);
-
-            if (sharp && x > 0 && x + 1 < dw) {
-                int d = val - (int)row[x - 1];
-                if (d > 6 || d < -6)
-                    val += d >> 3;
-            }
-            if (prnu && prnu->data && prnu->w > 0 && prnu->h > 0) {
-                u32 px = (lx * prnu->w) / eff_dw;
-                u32 py = (ly * prnu->h) / eff_dh;
-                s8 g = prnu->data[(size_t)py * prnu->w + px];
-                val += (val * (int)g) >> 10;
-            }
-            if (dsnu && dsnu->data && dsnu->w > 0 && dsnu->h > 0) {
-                u32 px = (lx * dsnu->w) / eff_dw;
-                u32 py = (ly * dsnu->h) / eff_dh;
-                val += (int)dsnu->data[(size_t)py * dsnu->w + px] >> 2;
-            }
-            if (vig && zoom < 384) {
-                int dx = (int)lx - (int)(eff_dw >> 1);
-                int dy_c = (int)ly - (int)(eff_dh >> 1);
-                int r2 = (dx * dx) / (int)(eff_dw + 1) + (dy_c * dy_c) / (int)(eff_dh + 1);
-                val -= r2 >> 5;
-            }
-
-            rseed ^= rseed << 13; rseed ^= rseed >> 17; rseed ^= rseed << 5;
-            noise = (int)(rseed & 3U) - 1;
+            u32 lx = x, ly = y, fx16, fy16, sx0, sy0; int val, noise = 0;
+            if (rot & VCAM_CF_ROT90) { lx = y; ly = dw - 1 - x; }
+            else if (rot & VCAM_CF_ROT180) { lx = dw - 1 - x; ly = dh - 1 - y; }
+            else if (rot & VCAM_CF_ROT270) { lx = dh - 1 - y; ly = x; }
+            if (hflip) lx = eff_dw - 1 - lx;
+            if (vflip) ly = eff_dh - 1 - ly;
+            if (fit && (lx < pad_x || lx >= pad_x + box_w || ly < pad_y || ly >= pad_y + box_h)) { row[x] = 16; continue; }
+            fx16 = ((u32)base_x << 16) + (u32)((u64)(lx - pad_x) * step_x);
+            fy16 = ((u32)base_y << 16) + (u32)((u64)(ly - pad_y) * step_y);
+            if (fast_nn) { sx0 = min(fx16 >> 16, sw - 1); sy0 = min(fy16 >> 16, sh - 1); val = (int)sy[(size_t)sy0 * sw + sx0]; }
+            else { val = (int)vcam_bilerp(sy, sw, sh, sw, fx16 >> 8, fy16 >> 8); }
+            if (sharp && x > 0 && x + 1 < dw) { int d = val - (int)row[x - 1]; if (d > 6 || d < -6) val += d >> 3; }
+            if (prnu && prnu->data && prnu_sx) { u32 px = (u32)(((u64)lx * prnu_sx) >> 16), py = (u32)(((u64)ly * prnu_sy) >> 16); if (px < prnu->w && py < prnu->h) val += (val * (int)prnu->data[(size_t)py * prnu->w + px]) >> 10; }
+            if (dsnu && dsnu->data && dsnu_sx) { u32 px = (u32)(((u64)lx * dsnu_sx) >> 16), py = (u32)(((u64)ly * dsnu_sy) >> 16); if (px < dsnu->w && py < dsnu->h) val += (int)dsnu->data[(size_t)py * dsnu->w + px] >> 2; }
+            if (vig && zoom < 384) { int dx = (int)lx - (int)(eff_dw >> 1), dy_c = (int)ly - (int)(eff_dh >> 1); val -= ((dx * dx) / (int)(eff_dw + 1) + (dy_c * dy_c) / (int)(eff_dh + 1)) >> 5; }
+            if (liveness) { rseed ^= rseed << 13; rseed ^= rseed >> 17; rseed ^= rseed << 5; noise = (int)(rseed & 3U) - 1; }
             val += bright + ae_drift + band + noise;
-
-            if (fade > 0 && fade <= 6)
-                val = ((int)row[x] * fade + val * (6 - fade)) / 6;
+            if (fade > 0 && fade <= 6) val = ((int)row[x] * fade + val * (6 - fade)) / 6;
             row[x] = vcam_clamp_y(val, bt709);
         }
     }
-
     for (y = 0; y < (dh >> 1); y++) {
-        u8 *crow = duv + (size_t)y * dst_uv_stride;
-        u8 *vrow = dv ? (dv + (size_t)y * (dst_uv_stride >> 1)) : NULL;
-
+        u8 *crow = duv + (size_t)y * dst_uv_stride, *vrow = dv ? (dv + (size_t)y * dst_uv_stride) : NULL;
+        if ((y & 63U) == 63U && !in_atomic() && !irqs_disabled()) { rcu_read_unlock(); cond_resched(); rcu_read_lock(); }
         for (x = 0; x < (dw >> 1); x++) {
-            u32 lx = x << 1, ly = y << 1, sx, sy_c, idx;
-            u8 u_val, v_val;
-
-            if (cflags & VCAM_CF_ROT90) {
-                lx = y << 1; ly = dw - 2 - (x << 1);
-            } else if (cflags & VCAM_CF_ROT180) {
-                lx = dw - 2 - (x << 1); ly = dh - 2 - (y << 1);
-            } else if (cflags & VCAM_CF_ROT270) {
-                lx = dh - 2 - (y << 1); ly = x << 1;
+            u32 lx = x << 1, ly = y << 1, sx, sy_c, idx; u8 u_v, v_v;
+            if (rot & VCAM_CF_ROT90) { lx = y << 1; ly = dw - 2 - (x << 1); }
+            else if (rot & VCAM_CF_ROT180) { lx = dw - 2 - (x << 1); ly = dh - 2 - (y << 1); }
+            else if (rot & VCAM_CF_ROT270) { lx = dh - 2 - (y << 1); ly = x << 1; }
+            if (hflip) lx = eff_dw - 2 - lx;
+            if (vflip) ly = eff_dh - 2 - ly;
+            if (fit && (lx < pad_x || lx >= pad_x + box_w || ly < pad_y || ly >= pad_y + box_h)) { u_v = 128; v_v = 128; }
+            else {
+                sx = min((u32)base_x + (u32)(((u64)(lx - pad_x) * step_x) >> 16), sw - 1);
+                sy_c = min((u32)base_y + (u32)(((u64)(ly - pad_y) * step_y) >> 16), sh - 1);
+                idx = (sy_c >> 1) * sw + (sx & ~1U);
+                u_v = src_nv21 ? suv[idx + 1] : suv[idx]; v_v = src_nv21 ? suv[idx] : suv[idx + 1];
             }
-            if (hflip)
-                lx = eff_dw - 2 - lx;
-
-            sx = (u32)base_x + (u32)div_u64((u64)lx * win_w, eff_dw);
-            sy_c = (u32)base_y + (u32)div_u64((u64)ly * win_h, eff_dh);
-            if (sx >= sw) sx = sw - 1;
-            if (sy_c >= sh) sy_c = sh - 1;
-
-            idx = (sy_c >> 1) * sw + (sx & ~1U);
-            u_val = suv[idx];
-            v_val = suv[idx + 1];
-
-            if (nplanes == 3 && vrow) {
-                crow[x] = is_yv12 ? v_val : u_val;
-                vrow[x] = is_yv12 ? u_val : v_val;
-            } else {
-                crow[(x << 1)] = is_nv21 ? v_val : u_val;
-                crow[(x << 1) + 1] = is_nv21 ? u_val : v_val;
-            }
+            if (nplanes == 3 && vrow) { crow[x] = is_yv12 ? v_v : u_v; vrow[x] = is_yv12 ? u_v : v_v; }
+            else { crow[x << 1] = is_nv21 ? v_v : u_v; crow[(x << 1) + 1] = is_nv21 ? u_v : v_v; }
         }
     }
     rcu_read_unlock();
+}
+
+static void vcam_render_extra(const struct vcam_slot *s, u8 *p0, u8 *p1, u32 dw, u32 dh, u32 stride, u32 pixfmt)
+{
+    u32 sw = s->w, sh = s->h, cflags = READ_ONCE(vcam_cflags);
+    const u8 *sy = s->nv12, *suv = s->nv12 + (size_t)sw * sh;
+    u32 rot = cflags & (VCAM_CF_ROT90 | VCAM_CF_ROT180 | VCAM_CF_ROT270);
+    bool hflip = !!(cflags & VCAM_CF_HFLIP), vflip = !!(cflags & VCAM_CF_VFLIP), src_nv21 = !!(s->flags & VCAM_F_NV21);
+    u32 eff_dw = dw, eff_dh = dh, crop_w, crop_h, base_x, base_y, step_x, step_y, x, y;
+    if (stride < dw * vcam_min_bpp(pixfmt)) return;
+    if (!rot && (cflags & VCAM_CF_AUTOROT) && ((sw > sh) != (dw > dh))) rot = VCAM_CF_ROT90;
+    if (rot & (VCAM_CF_ROT90 | VCAM_CF_ROT270)) { eff_dw = dh; eff_dh = dw; }
+    if ((u64)sw * eff_dh > (u64)eff_dw * sh) { crop_h = sh; crop_w = max_t(u32, (u32)div_u64((u64)sh * eff_dw, eff_dh), 16); }
+    else { crop_w = sw; crop_h = max_t(u32, (u32)div_u64((u64)sw * eff_dh, eff_dw), 16); }
+    base_x = (sw - crop_w) >> 1; base_y = (sh - crop_h) >> 1;
+    step_x = (u32)div_u64((u64)crop_w << 16, eff_dw); step_y = (u32)div_u64((u64)crop_h << 16, eff_dh);
+    if (pixfmt == V4L2_PIX_FMT_P010) {
+        for (y = 0; y < dh; y++) {
+            u16 *yr = (u16 *)(p0 + (size_t)y * stride);
+            if ((y & 63U) == 63U && !in_atomic() && !irqs_disabled()) cond_resched();
+            for (x = 0; x < dw; x++) {
+                u32 lx = x, ly = y, sx, sy0;
+                if (rot & VCAM_CF_ROT90) { lx = y; ly = dw - 1 - x; } else if (rot & VCAM_CF_ROT180) { lx = dw - 1 - x; ly = dh - 1 - y; } else if (rot & VCAM_CF_ROT270) { lx = dh - 1 - y; ly = x; }
+                if (hflip) lx = eff_dw - 1 - lx; if (vflip) ly = eff_dh - 1 - ly;
+                sx = min(base_x + (u32)(((u64)lx * step_x) >> 16), sw - 1); sy0 = min(base_y + (u32)(((u64)ly * step_y) >> 16), sh - 1);
+                yr[x] = (u16)sy[(size_t)sy0 * sw + sx] << 8;
+            }
+        }
+        if (p1) for (y = 0; y < (dh >> 1); y++) {
+            u16 *ur = (u16 *)(p1 + (size_t)y * stride);
+            for (x = 0; x < (dw >> 1); x++) {
+                u32 lx = x << 1, ly = y << 1, sx, sy0, idx; u8 uv, vv;
+                if (rot & VCAM_CF_ROT90) { lx = y << 1; ly = dw - 2 - (x << 1); } else if (rot & VCAM_CF_ROT180) { lx = dw - 2 - (x << 1); ly = dh - 2 - (y << 1); } else if (rot & VCAM_CF_ROT270) { lx = dh - 2 - (y << 1); ly = x << 1; }
+                if (hflip) lx = eff_dw - 2 - lx; if (vflip) ly = eff_dh - 2 - ly;
+                sx = min(base_x + (u32)(((u64)lx * step_x) >> 16), sw - 1); sy0 = min(base_y + (u32)(((u64)ly * step_y) >> 16), sh - 1);
+                idx = (sy0 >> 1) * sw + (sx & ~1U); uv = src_nv21 ? suv[idx + 1] : suv[idx]; vv = src_nv21 ? suv[idx] : suv[idx + 1];
+                ur[x << 1] = (u16)uv << 8; ur[(x << 1) + 1] = (u16)vv << 8;
+            }
+        }
+        return;
+    }
+    for (y = 0; y < dh; y++) {
+        u8 *row = p0 + (size_t)y * stride;
+        if ((y & 63U) == 63U && !in_atomic() && !irqs_disabled()) cond_resched();
+        for (x = 0; x < dw; x++) {
+            u32 lx = x, ly = y, sx, sy0, idx; u8 yv, uv, vv;
+            if (rot & VCAM_CF_ROT90) { lx = y; ly = dw - 1 - x; } else if (rot & VCAM_CF_ROT180) { lx = dw - 1 - x; ly = dh - 1 - y; } else if (rot & VCAM_CF_ROT270) { lx = dh - 1 - y; ly = x; }
+            if (hflip) lx = eff_dw - 1 - lx; if (vflip) ly = eff_dh - 1 - ly;
+            sx = min(base_x + (u32)(((u64)lx * step_x) >> 16), sw - 1); sy0 = min(base_y + (u32)(((u64)ly * step_y) >> 16), sh - 1);
+            yv = sy[(size_t)sy0 * sw + sx];
+            if (pixfmt == V4L2_PIX_FMT_GREY) { row[x] = yv; continue; }
+            idx = (sy0 >> 1) * sw + (sx & ~1U); uv = src_nv21 ? suv[idx + 1] : suv[idx]; vv = src_nv21 ? suv[idx] : suv[idx + 1];
+            if (pixfmt==V4L2_PIX_FMT_YUYV||pixfmt==V4L2_PIX_FMT_UYVY||pixfmt==V4L2_PIX_FMT_YVYU||pixfmt==V4L2_PIX_FMT_VYUY) {
+                u8 ch = (x & 1U) ? ((pixfmt==V4L2_PIX_FMT_YVYU||pixfmt==V4L2_PIX_FMT_VYUY)?uv:vv) : ((pixfmt==V4L2_PIX_FMT_YVYU||pixfmt==V4L2_PIX_FMT_VYUY)?vv:uv);
+                if (pixfmt==V4L2_PIX_FMT_YUYV||pixfmt==V4L2_PIX_FMT_YVYU) { row[x<<1]=yv; row[(x<<1)+1]=ch; } else { row[x<<1]=ch; row[(x<<1)+1]=yv; }
+            } else {
+                int c0=(int)yv-16, d=(int)uv-128, e=(int)vv-128;
+                u8 r=vcam_clamp_u8((298*c0+409*e+128)>>8), g=vcam_clamp_u8((298*c0-100*d-208*e+128)>>8), b=vcam_clamp_u8((298*c0+516*d+128)>>8);
+                if (pixfmt==V4L2_PIX_FMT_RGB24) { row[x*3]=r; row[x*3+1]=g; row[x*3+2]=b; }
+                else if (pixfmt==V4L2_PIX_FMT_BGR24) { row[x*3]=b; row[x*3+1]=g; row[x*3+2]=r; }
+                else if (pixfmt==V4L2_PIX_FMT_RGBA32) { row[x*4]=r; row[x*4+1]=g; row[x*4+2]=b; row[x*4+3]=255; }
+                else { row[x*4]=b; row[x*4+1]=g; row[x*4+2]=r; row[x*4+3]=255; }
+            }
+        }
+    }
 }
 
 static bool vcam_is_excluded_queue(struct vb2_queue *q)
@@ -600,34 +739,60 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
     if (stride < dw)
         stride = dw;
 
+    if (vcam_is_non_yuv_fmt(pixfmt)) {
+        atomic_dec(&s->readers);
+        return;
+    }
+
     img_planes = vb->num_planes;
     if (img_planes > 3)
         img_planes = 3;
     if (img_planes == 3) {
         size_t p2sz = vb->planes[2].bytesused ?
                       vb->planes[2].bytesused : vb->planes[2].length;
-        if (p2sz < ((size_t)dw * dh) / 8)
+        if (pixfmt == V4L2_PIX_FMT_NV12M || pixfmt == V4L2_PIX_FMT_NV21M ||
+            p2sz < ((size_t)dw * dh) / 4)
             img_planes = 2;
     }
+    if (img_planes == 2) {
+        size_t p0sz = vb->planes[0].length > vb->planes[0].data_offset ?
+                      vb->planes[0].length - vb->planes[0].data_offset : 0;
+        size_t p1sz = vb->planes[1].bytesused ?
+                      vb->planes[1].bytesused : vb->planes[1].length;
+        if (pixfmt == V4L2_PIX_FMT_NV12 || pixfmt == V4L2_PIX_FMT_NV21 ||
+            (p1sz < (size_t)stride * (dh >> 1) &&
+             p0sz >= (size_t)stride * dh * 3 / 2))
+            img_planes = 1;
+    }
 
-    is_nv21 = !!(READ_ONCE(vcam_cflags) & VCAM_CF_NV21) ||
-              !!(s->flags & VCAM_F_NV21) ||
-              pixfmt == V4L2_PIX_FMT_NV21 ||
-              pixfmt == V4L2_PIX_FMT_NV21M;
+    if (vcam_is_packed_or_rgb_fmt(pixfmt) || pixfmt == V4L2_PIX_FMT_NV12N) img_planes = 1;
+    is_nv21 = (pixfmt == V4L2_PIX_FMT_NV21 || pixfmt == V4L2_PIX_FMT_NV21M) ^ !!(READ_ONCE(vcam_cflags) & VCAM_CF_NV21);
     is_yv12 = (pixfmt == V4L2_PIX_FMT_YVU420 ||
                pixfmt == V4L2_PIX_FMT_YVU420M);
 
     for (p = 0; p < img_planes; p++) {
         size_t off = vb->planes[p].data_offset;
+
         plen[p] = vb->planes[p].length;
-        if (off >= plen[p])
+        if (off >= plen[p]) {
+            \1 atomic64_inc(&vcam_sk_off);\2 %ux%u fmt=0x%x np=%u p=%u",
+                              dw, dh, pixfmt, vb->num_planes, p);
             goto out_unmap;
+        }
         plen[p] -= off;
 
         vaddr[p] = vb2_plane_vaddr(vb, p);
-        if (!vaddr[p] && vb->planes[p].dbuf) {
-            if (in_atomic() || irqs_disabled())
+        if (vaddr[p]) {
+            if (vb->planes[p].dbuf && !in_atomic() && !irqs_disabled()) {
+                dbuf[p] = vb->planes[p].dbuf;
+                dma_buf_begin_cpu_access(dbuf[p], DMA_BIDIRECTIONAL);
+            }
+        } else if (vb->planes[p].dbuf) {
+            if (in_atomic() || irqs_disabled()) {
+                \1 atomic64_inc(&vcam_sk_atomic);\2 %ux%u fmt=0x%x np=%u",
+                                  dw, dh, pixfmt, vb->num_planes);
                 goto out_unmap;
+            }
             dbuf[p] = vb->planes[p].dbuf;
             dma_buf_begin_cpu_access(dbuf[p], DMA_BIDIRECTIONAL);
             vmap_ptr[p] = dma_buf_vmap(dbuf[p]);
@@ -637,38 +802,56 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
                 vmap_ptr[p] = NULL;
                 dma_buf_end_cpu_access(dbuf[p], DMA_BIDIRECTIONAL);
                 dbuf[p] = NULL;
+                \1 atomic64_inc(&vcam_sk_vmap);\2 %ux%u fmt=0x%x np=%u p=%u",
+                                  dw, dh, pixfmt, vb->num_planes, p);
                 goto out_unmap;
             }
         }
-        if (!vaddr[p])
+        if (!vaddr[p]) {
+            \1 atomic64_inc(&vcam_sk_null);\2 %ux%u fmt=0x%x np=%u p=%u",
+                              dw, dh, pixfmt, vb->num_planes, p);
             goto out_unmap;
+        }
         vaddr[p] += off;
     }
 
     if (img_planes == 1) {
-        if (plen[0] < (size_t)stride * dh * 3 / 2)
+        size_t req_p0 = vcam_is_packed_or_rgb_fmt(pixfmt) ? (size_t)stride * dh : (size_t)stride * dh * 3 / 2;
+        if (stride < dw * vcam_min_bpp(pixfmt) || plen[0] < req_p0) {
+            \1 atomic64_inc(&vcam_sk_len);\21 %ux%u st=%u fmt=0x%x np=%u p0=%zu",
+                              dw, dh, stride, pixfmt, vb->num_planes, plen[0]);
             goto out_unmap;
+        }
     } else if (img_planes == 2) {
         if (plen[0] < (size_t)stride * dh ||
-            plen[1] < (size_t)stride * (dh >> 1))
+            plen[1] < (size_t)stride * (dh >> 1)) {
+            \1 atomic64_inc(&vcam_sk_len);\22 %ux%u st=%u fmt=0x%x np=%u p0=%zu p1=%zu",
+                              dw, dh, stride, pixfmt, vb->num_planes, plen[0], plen[1]);
             goto out_unmap;
+        }
     } else {
         if (plen[0] < (size_t)stride * dh ||
             plen[1] < (size_t)(stride >> 1) * (dh >> 1) ||
-            plen[2] < (size_t)(stride >> 1) * (dh >> 1))
+            plen[2] < (size_t)(stride >> 1) * (dh >> 1)) {
+            \1 atomic64_inc(&vcam_sk_len);\23 %ux%u st=%u fmt=0x%x np=%u p0=%zu p1=%zu",
+                              dw, dh, stride, pixfmt, vb->num_planes, plen[0], plen[1]);
             goto out_unmap;
+        }
     }
 
     t0 = ktime_get_ns();
-    if (img_planes == 1)
-        vcam_render_nv(s, vaddr[0], vaddr[0] + (size_t)stride * dh, NULL,
-                       dw, dh, stride, stride, 1, s->gen, fade, is_nv21, false);
-    else if (img_planes == 2)
-        vcam_render_nv(s, vaddr[0], vaddr[1], NULL,
-                       dw, dh, stride, stride, 2, s->gen, fade, is_nv21, false);
-    else
-        vcam_render_nv(s, vaddr[0], vaddr[1], vaddr[2],
-                       dw, dh, stride, stride, 3, s->gen, fade, is_nv21, is_yv12);
+    if (vcam_is_packed_or_rgb_fmt(pixfmt) || pixfmt == V4L2_PIX_FMT_P010) {
+        u8 *p1p = (img_planes >= 2) ? vaddr[1] : (vaddr[0] + (size_t)stride * dh);
+        vcam_render_extra(s, vaddr[0], p1p, dw, dh, stride, pixfmt);
+    } else if (img_planes == 1) {
+        u32 uvh = (pixfmt == V4L2_PIX_FMT_NV12N && plen[0] >= (size_t)stride * ALIGN(dh, 16) * 3 / 2) ? ALIGN(dh, 16) : dh;
+        vcam_render_nv(s, vaddr[0], vaddr[0] + (size_t)stride * uvh, NULL, dw, dh, stride, stride, 1, s->gen, fade, is_nv21, false);
+    } else if (img_planes == 2) {
+        vcam_render_nv(s, vaddr[0], vaddr[1], NULL, dw, dh, stride, stride, 2, s->gen, fade, is_nv21, false);
+    } else {
+        vcam_render_nv(s, vaddr[0], vaddr[1], vaddr[2], dw, dh, stride, stride >> 1, 3, s->gen, fade, is_nv21, is_yv12);
+    }
+    for (p = 0; p < img_planes; p++) if (!vb->planes[p].bytesused) vb->planes[p].bytesused = vb->planes[p].length;
     WRITE_ONCE(vcam_render_us, (ktime_get_ns() - t0) >> 10);
 
     atomic64_inc(&vcam_dq_hits);
@@ -696,51 +879,86 @@ static int vcam_open(struct inode *ino, struct file *f)
 
 static ssize_t vcam_read(struct file *f, char __user *buf, size_t cnt, loff_t *ppos)
 {
-    char kbuf[1024];
+    char *kbuf;
+    const int kbuf_sz = 4096;
     unsigned long flags;
-    int len = 0, i, st_cnt = 0;
+    int len = 0, i, st_cnt = 0, raw_cnt = 0, pass;
+    u32 req_w = 0, req_h = 0, req_fmt = 0, req_np = 0;
+    u64 req_area = 0;
     struct vcam_cal_map *prnu, *dsnu;
+    ssize_t ret;
 
-    if (*ppos > 0)
-        return 0;
+    kbuf = kzalloc(kbuf_sz, GFP_KERNEL);
+    if (!kbuf)
+        return -ENOMEM;
 
     rcu_read_lock();
     prnu = rcu_dereference(vcam_prnu_map);
     dsnu = rcu_dereference(vcam_dsnu_map);
     spin_lock_irqsave(&vcam_stm_lock, flags);
     for (i = 0; i < VCAM_MAX_STREAMS; i++) {
-        if (vcam_streams[i].q && vcam_streams[i].active)
+        if (!vcam_streams[i].q)
+            continue;
+        if (vcam_is_non_yuv_fmt(vcam_streams[i].pixfmt)) {
+            raw_cnt++;
+            continue;
+        }
+        if (vcam_streams[i].active) {
+            u64 area = (u64)vcam_streams[i].w * vcam_streams[i].h;
             st_cnt++;
+            if (area >= req_area) {
+                req_area = area;
+                req_w = vcam_streams[i].w;
+                req_h = vcam_streams[i].h;
+                req_fmt = vcam_streams[i].pixfmt;
+                req_np = vcam_streams[i].num_planes;
+            }
+        }
     }
-    len += scnprintf(kbuf + len, sizeof(kbuf) - len,
-                     "abi=%u active=%d paused=%d streams=%d hits=%lld skips=%lld fps=%u us=%llu prnu=%d dsnu=%d zoom=%u cflags=0x%x last=%ux%u\n",
+    len += scnprintf(kbuf + len, kbuf_sz - len,
+                     "abi=%u active=%d paused=%d streams=%d raw=%d hits=%lld skips=%lld fps=%u us=%llu prnu=%d dsnu=%d zoom=%u cflags=0x%x last=%ux%u\n",
                      VCAM_ABI_VER, atomic_read(&vcam_active),
-                     atomic_read(&vcam_paused), st_cnt,
+                     atomic_read(&vcam_paused), st_cnt, raw_cnt,
                      (long long)atomic64_read(&vcam_dq_hits),
                      (long long)atomic64_read(&vcam_dq_skips),
                      READ_ONCE(vcam_fps_val), READ_ONCE(vcam_render_us),
                      prnu ? 1 : 0, dsnu ? 1 : 0,
                      READ_ONCE(vcam_zoom_cur), READ_ONCE(vcam_cflags),
                      READ_ONCE(vcam_last_w), READ_ONCE(vcam_last_h));
-    for (i = 0; i < VCAM_MAX_STREAMS && len < (int)sizeof(kbuf) - 96; i++) {
-        if (vcam_streams[i].q) {
-            len += scnprintf(kbuf + len, sizeof(kbuf) - len,
-                             "s[%d]: %ux%u st=%u fmt=0x%x act=%u hits=%u skips=%u\n",
+    len += scnprintf(kbuf + len, kbuf_sz - len,
+                     "req=%ux%u ratio=%s fmt=0x%x np=%u sk=%lld/%lld/%lld/%lld/%lld\n", req_w, req_h, vcam_ratio_str(req_w, req_h), req_fmt, req_np, (long long)atomic64_read(&vcam_sk_off), (long long)atomic64_read(&vcam_sk_atomic), (long long)atomic64_read(&vcam_sk_vmap), (long long)atomic64_read(&vcam_sk_null), (long long)atomic64_read(&vcam_sk_len));
+    for (pass = 0; pass < 2; pass++) {
+        for (i = 0; i < VCAM_MAX_STREAMS && len < kbuf_sz - 1024; i++) {
+            if (!vcam_streams[i].q || vcam_is_non_yuv_fmt(vcam_streams[i].pixfmt))
+                continue;
+            if ((pass == 0 && !vcam_streams[i].active) ||
+                (pass == 1 && vcam_streams[i].active))
+                continue;
+            len += scnprintf(kbuf + len, kbuf_sz - len,
+                             "s[%d]: %ux%u st=%u fmt=0x%x np=%u act=%u hits=%u skips=%u\n",
                              i, vcam_streams[i].w, vcam_streams[i].h,
                              vcam_streams[i].stride, vcam_streams[i].pixfmt,
+                             vcam_streams[i].num_planes,
                              vcam_streams[i].active, vcam_streams[i].hits,
                              vcam_streams[i].skips);
+        }
+    }
+    {
+        u32 ridx = READ_ONCE(vcam_ring_idx);
+        int n = ridx < 8 ? (int)ridx : 8;
+        for (i = 0; i < n && len < kbuf_sz - 104; i++) {
+            u32 slot = (ridx - 1 - i) % VCAM_LOG_SLOTS;
+            if (vcam_ring[slot][0])
+                len += scnprintf(kbuf + len, kbuf_sz - len,
+                                 "log: %s\n", vcam_ring[slot]);
         }
     }
     spin_unlock_irqrestore(&vcam_stm_lock, flags);
     rcu_read_unlock();
 
-    if (cnt < (size_t)len)
-        len = (int)cnt;
-    if (copy_to_user(buf, kbuf, len))
-        return -EFAULT;
-    *ppos += len;
-    return len;
+    ret = simple_read_from_buffer(buf, cnt, ppos, kbuf, len);
+    kfree(kbuf);
+    return ret;
 }
 
 static ssize_t vcam_write(struct file *f, const char __user *buf, size_t cnt, loff_t *ppos)
@@ -912,7 +1130,15 @@ static int vcam_release(struct inode *ino, struct file *f)
     return 0;
 }
 
+static __poll_t vcam_poll(struct file *f, poll_table *wait)
+{
+    unsigned long cur = (unsigned long)atomic_read(&vcam_req_seq) + 1UL;
+    poll_wait(f, &vcam_waitq, wait);
+    if ((unsigned long)f->private_data != cur) { f->private_data = (void *)cur; return EPOLLIN | EPOLLRDNORM; }
+    return 0;
+}
 static const struct file_operations vcam_fops = {
+    .poll = vcam_poll,
     .owner = THIS_MODULE,
     .open = vcam_open,
     .read = vcam_read,

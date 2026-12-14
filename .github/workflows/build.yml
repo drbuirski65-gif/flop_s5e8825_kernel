@@ -404,11 +404,12 @@ jobs:
           printf 'Generated %d patcher zip(s)\n' "$(find ak3-patchers/patcher_zips -type f -name '*.zip' | wc -l)"
 
       - name: Publish release to artifacts repo
+        continue-on-error: true
         env:
-          GH_TOKEN: ${{ secrets.FLOPPY1280_CI_TOKEN }}
+          GH_TOKEN: ${{ secrets.FLOPPY1280_CI_TOKEN || github.token }}
         run: |
           set -e
-          TARGET_REPO="FlopKernel-Series/floppy1280-ci"
+          TARGET_REPO="${{ secrets.FLOPPY1280_CI_TOKEN != '' && 'FlopKernel-Series/floppy1280-ci' || github.repository }}"
 
           sanitize() {
             local s="$1"

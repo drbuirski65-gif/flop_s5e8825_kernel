@@ -2415,9 +2415,7 @@ EXPORT_SYMBOL_GPL(vb2_core_queue_init);
 
 static int __vb2_init_fileio(struct vb2_queue *q, int read);
 static int __vb2_cleanup_fileio(struct vb2_queue *q);
-void vb2_core_queue_release(struct vb2_queue *q)
-{
-	__vb2_cleanup_fileio(q);
+\1\n\tvcam_inj_queue_release(q);
 	__vb2_queue_cancel(q);
 	mutex_lock(&q->mmap_lock);
 	__vb2_queue_free(q, q->num_buffers);
