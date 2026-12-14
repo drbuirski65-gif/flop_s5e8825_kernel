@@ -918,9 +918,10 @@ out_unmap:
     for (p = 0; p < img_planes; p++) {
         if (vmap_ptr[p] && dbuf[p])
             dma_buf_vunmap(dbuf[p], vmap_ptr[p]);
-        if (dbuf[p])
+        if (dbuf[p]) {
             dma_buf_end_cpu_access(dbuf[p], DMA_BIDIRECTIONAL);
             dma_buf_put(dbuf[p]);
+        }
     }
     atomic_dec(&s->readers);
 }
