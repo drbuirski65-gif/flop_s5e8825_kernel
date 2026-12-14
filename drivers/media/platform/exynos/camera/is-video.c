@@ -1398,7 +1398,8 @@ static int _is_queue_subbuf_prepare(struct device *dev,
 	node->result = 1;
 
 	dbg_draw_digit_ctrl = is_get_digit_ctrl();
-	\1if (dbg_draw_digit_ctrl || vcam_inj_is_active())
+	/* Disable SBWC for drawing digit on it */
+	if (dbg_draw_digit_ctrl || vcam_inj_is_active())
 		node->flags &= ~PIXEL_TYPE_EXTRA_MASK;
 
 #ifdef ENABLE_LVN_DUMMYOUTPUT
@@ -1508,7 +1509,8 @@ static int _is_queue_subbuf_prepare(struct device *dev,
 			/* need cache maintenance */
 			is_q_dbuf_q(device->dbuf_q, sdbuf, vb->vb2_queue->queued_count);
 
-			\1if (dbg_draw_digit_ctrl || vcam_inj_is_active())
+			/* Disable SBWC for drawing digit on it */
+			if (dbg_draw_digit_ctrl || vcam_inj_is_active())
 				node->flags &= ~PIXEL_TYPE_EXTRA_MASK;
 		}
 	}
@@ -1946,7 +1948,8 @@ int is_buf_prepare(struct vb2_buffer *vb)
 		}
 	}
 
-	\1if (dbg_draw_digit_ctrl || vcam_inj_is_active())
+	/* Disable SBWC for drawing digit on it */
+	if (dbg_draw_digit_ctrl || vcam_inj_is_active())
 		queue->framecfg.hw_pixeltype &= ~PIXEL_TYPE_EXTRA_MASK;
 
 	/* Get metadata planes */

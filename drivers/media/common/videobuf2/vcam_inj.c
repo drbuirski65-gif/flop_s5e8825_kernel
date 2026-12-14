@@ -775,7 +775,7 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
 
         plen[p] = vb->planes[p].length;
         if (off >= plen[p]) {
-            \1 atomic64_inc(&vcam_sk_off);\2 %ux%u fmt=0x%x np=%u p=%u",
+            atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_off); %ux%u fmt=0x%x np=%u p=%u",
                               dw, dh, pixfmt, vb->num_planes, p);
             goto out_unmap;
         }
@@ -789,7 +789,7 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
             }
         } else if (vb->planes[p].dbuf) {
             if (in_atomic() || irqs_disabled()) {
-                \1 atomic64_inc(&vcam_sk_atomic);\2 %ux%u fmt=0x%x np=%u",
+                atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_atomic); %ux%u fmt=0x%x np=%u",
                                   dw, dh, pixfmt, vb->num_planes);
                 goto out_unmap;
             }
@@ -802,13 +802,13 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
                 vmap_ptr[p] = NULL;
                 dma_buf_end_cpu_access(dbuf[p], DMA_BIDIRECTIONAL);
                 dbuf[p] = NULL;
-                \1 atomic64_inc(&vcam_sk_vmap);\2 %ux%u fmt=0x%x np=%u p=%u",
+                atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_vmap); %ux%u fmt=0x%x np=%u p=%u",
                                   dw, dh, pixfmt, vb->num_planes, p);
                 goto out_unmap;
             }
         }
         if (!vaddr[p]) {
-            \1 atomic64_inc(&vcam_sk_null);\2 %ux%u fmt=0x%x np=%u p=%u",
+            atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_null); %ux%u fmt=0x%x np=%u p=%u",
                               dw, dh, pixfmt, vb->num_planes, p);
             goto out_unmap;
         }
@@ -818,14 +818,14 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
     if (img_planes == 1) {
         size_t req_p0 = vcam_is_packed_or_rgb_fmt(pixfmt) ? (size_t)stride * dh : (size_t)stride * dh * 3 / 2;
         if (stride < dw * vcam_min_bpp(pixfmt) || plen[0] < req_p0) {
-            \1 atomic64_inc(&vcam_sk_len);\21 %ux%u st=%u fmt=0x%x np=%u p0=%zu",
+            atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_len);1 %ux%u st=%u fmt=0x%x np=%u p0=%zu",
                               dw, dh, stride, pixfmt, vb->num_planes, plen[0]);
             goto out_unmap;
         }
     } else if (img_planes == 2) {
         if (plen[0] < (size_t)stride * dh ||
             plen[1] < (size_t)stride * (dh >> 1)) {
-            \1 atomic64_inc(&vcam_sk_len);\22 %ux%u st=%u fmt=0x%x np=%u p0=%zu p1=%zu",
+            atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_len);2 %ux%u st=%u fmt=0x%x np=%u p0=%zu p1=%zu",
                               dw, dh, stride, pixfmt, vb->num_planes, plen[0], plen[1]);
             goto out_unmap;
         }
@@ -833,7 +833,7 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
         if (plen[0] < (size_t)stride * dh ||
             plen[1] < (size_t)(stride >> 1) * (dh >> 1) ||
             plen[2] < (size_t)(stride >> 1) * (dh >> 1)) {
-            \1 atomic64_inc(&vcam_sk_len);\23 %ux%u st=%u fmt=0x%x np=%u p0=%zu p1=%zu",
+            atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_len);3 %ux%u st=%u fmt=0x%x np=%u p0=%zu p1=%zu",
                               dw, dh, stride, pixfmt, vb->num_planes, plen[0], plen[1]);
             goto out_unmap;
         }
