@@ -459,7 +459,7 @@ static bool vcam_infer_dim(struct vb2_buffer *vb, u32 *ow, u32 *oh, u32 *ostride
     for (i = 0; i < ARRAY_SIZE(vcam_dims); i++) {
         u32 w = vcam_dims[i].w, h = vcam_dims[i].h;
 
-        if (vb->num_planes == 1) {
+        if (vb->num_planes == 1 || (vb->num_planes == 2 && p1 < (size_t)w * h / 2)) {
             if (p0 == (size_t)w * h * 3 / 2 ||
                 p0 == PAGE_ALIGN((size_t)w * h * 3 / 2)) {
                 *ow = w; *oh = h; *ostride = w;
@@ -805,6 +805,7 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
         if (vaddr[p]) {
             if (vb->planes[p].dbuf && !in_atomic() && !irqs_disabled()) {
                 dbuf[p] = vb->planes[p].dbuf;
+			get_dma_buf(dbuf[p]);
                 dma_buf_begin_cpu_access(dbuf[p], DMA_BIDIRECTIONAL);
             }
         } else if (vb->planes[p].dbuf) {
