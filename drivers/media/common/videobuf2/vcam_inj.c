@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * vcam_inj v5.3 - Exynos 1280 Universal All-Stream Virtual Camera Engine
+ * vcam_inj v5.5 - Exynos 1280 Universal All-Stream Virtual Camera Engine
  */
 #include <linux/module.h>
+#include <linux/dma-resv.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/miscdevice.h>
@@ -247,6 +249,21 @@ static DECLARE_WAIT_QUEUE_HEAD(vcam_waitq);
 static atomic_t vcam_req_seq = ATOMIC_INIT(1);
 static atomic64_t vcam_sk_off = ATOMIC64_INIT(0), vcam_sk_atomic = ATOMIC64_INIT(0);
 static atomic64_t vcam_sk_vmap = ATOMIC64_INIT(0), vcam_sk_null = ATOMIC64_INIT(0), vcam_sk_len = ATOMIC64_INIT(0);
+static atomic64_t vcam_sk_prot = ATOMIC64_INIT(0), vcam_sk_fence = ATOMIC64_INIT(0);
+
+static bool vcam_is_protected_dbuf(struct dma_buf *db)
+{
+	const char *name;
+	if (!db)
+		return false;
+	if (!db->ops || !db->ops->vmap)
+		return true;
+	name = db->exp_name;
+	if (name && (strstr(name, "secure") || strstr(name, "prot") ||
+		     strstr(name, "vstream") || strstr(name, "tee")))
+		return true;
+	return false;
+}
 
 static inline u8 vcam_clamp_u8(int v) { return v < 0 ? 0 : (v > 255 ? 255 : (u8)v); }
 static bool vcam_is_packed_or_rgb_fmt(u32 f) {
@@ -800,6 +817,22 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
                 goto out_unmap;
             }
             dbuf[p] = vb->planes[p].dbuf;
+            if (vcam_is_protected_dbuf(dbuf[p])) {
+            	dbuf[p] = NULL;
+            	atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_prot);
+            	vcam_bump_stream_stat(q, false);
+            	goto out_unmap;
+            }
+            get_dma_buf(dbuf[p]);
+            if (dbuf[p]->resv &&
+                dma_resv_wait_timeout_rcu(dbuf[p]->resv, true, false,
+            			      msecs_to_jiffies(4)) <= 0) {
+            	dma_buf_put(dbuf[p]);
+            	dbuf[p] = NULL;
+            	atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_fence);
+            	vcam_bump_stream_stat(q, false);
+            	goto out_unmap;
+            }
             dma_buf_begin_cpu_access(dbuf[p], DMA_BIDIRECTIONAL);
             vmap_ptr[p] = dma_buf_vmap(dbuf[p]);
             if (!IS_ERR_OR_NULL(vmap_ptr[p])) {
@@ -807,6 +840,7 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
             } else {
                 vmap_ptr[p] = NULL;
                 dma_buf_end_cpu_access(dbuf[p], DMA_BIDIRECTIONAL);
+                dma_buf_put(dbuf[p]);
                 dbuf[p] = NULL;
                 atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_vmap);
 		vcam_bump_stream_stat(q, false);
@@ -886,6 +920,7 @@ out_unmap:
             dma_buf_vunmap(dbuf[p], vmap_ptr[p]);
         if (dbuf[p])
             dma_buf_end_cpu_access(dbuf[p], DMA_BIDIRECTIONAL);
+            dma_buf_put(dbuf[p]);
     }
     atomic_dec(&s->readers);
 }
@@ -947,7 +982,7 @@ static ssize_t vcam_read(struct file *f, char __user *buf, size_t cnt, loff_t *p
                      READ_ONCE(vcam_zoom_cur), READ_ONCE(vcam_cflags),
                      READ_ONCE(vcam_last_w), READ_ONCE(vcam_last_h));
     len += scnprintf(kbuf + len, kbuf_sz - len,
-                     "req=%ux%u ratio=%s fmt=0x%x np=%u sk=%lld/%lld/%lld/%lld/%lld\n", req_w, req_h, vcam_ratio_str(req_w, req_h), req_fmt, req_np, (long long)atomic64_read(&vcam_sk_off), (long long)atomic64_read(&vcam_sk_atomic), (long long)atomic64_read(&vcam_sk_vmap), (long long)atomic64_read(&vcam_sk_null), (long long)atomic64_read(&vcam_sk_len));
+                     "req=%ux%u ratio=%s fmt=0x%x np=%u sk=%lld/%lld/%lld/%lld/%lld/%lld/%lld\n", req_w, req_h, vcam_ratio_str(req_w, req_h), req_fmt, req_np, (long long)atomic64_read(&vcam_sk_off), (long long)atomic64_read(&vcam_sk_atomic), (long long)atomic64_read(&vcam_sk_vmap), (long long)atomic64_read(&vcam_sk_null), (long long)atomic64_read(&vcam_sk_len), (long long)atomic64_read(&vcam_sk_prot), (long long)atomic64_read(&vcam_sk_fence));
     for (pass = 0; pass < 2; pass++) {
         for (i = 0; i < VCAM_MAX_STREAMS && len < kbuf_sz - 1024; i++) {
             if (!vcam_streams[i].q || vcam_is_non_yuv_fmt(vcam_streams[i].pixfmt))
