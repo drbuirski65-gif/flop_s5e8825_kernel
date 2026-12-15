@@ -592,7 +592,7 @@ static void vcam_render_nv(const struct vcam_slot *s, u8 *dy, u8 *duv, u8 *dv,
     u32 prnu_sx = 0, prnu_sy = 0, dsnu_sx = 0, dsnu_sy = 0;
     int ae_drift;
 
-    if (s->flags & VCAM_F_STATIC) fade = 0;
+    if ((s->flags & VCAM_F_STATIC) || vcam_strict) fade = 0;
     if (!rot && (cflags & VCAM_CF_AUTOROT) && ((sw > sh) != (dw > dh))) rot = VCAM_CF_ROT90;
     if (rot & (VCAM_CF_ROT90 | VCAM_CF_ROT270)) { eff_dw = dh; eff_dh = dw; }
     if (zoom < 192) zoom = 192;
@@ -849,8 +849,14 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
         return;
 
     slot_idx = atomic_read(&vcam_active_slot);
-    if (slot_idx < 0 || slot_idx >= VCAM_SLOTS)
+    if (slot_idx < 0 || slot_idx >= VCAM_SLOTS) {
+        if (vcam_strict && !in_atomic() && !irqs_disabled()) {
+            u32 bw = 0, bh = 0, bst = 0, bfmt = 0; u8 bf = 0;
+            if (vcam_lookup_stream(q, &bw, &bh, &bst, &bfmt, &bf) || vcam_infer_dim(vb, &bw, &bh, &bst))
+                vcam_fill_black_vb(vb, bw, bh);
+        }
         return;
+    }
     s = &vcam_slots[slot_idx];
     atomic_inc(&s->readers);
     smp_mb__after_atomic();
@@ -957,7 +963,7 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
             get_dma_buf(dbuf[p]);
             if (dbuf[p]->resv &&
                 dma_resv_wait_timeout_rcu(dbuf[p]->resv, true, false,
-            			      msecs_to_jiffies(4)) <= 0) {
+            			      msecs_to_jiffies(vcam_fence_ms > 0 ? vcam_fence_ms : 15)) <= 0) {
             	dma_buf_put(dbuf[p]);
             	dbuf[p] = NULL;
             	atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_fence);
@@ -1031,6 +1037,9 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
         vcam_render_extra(s, vaddr[0], p1p, dw, dh, stride, pixfmt);
     } else if (img_planes == 1) {
         u32 uvh = (pixfmt == V4L2_PIX_FMT_NV12N && plen[0] >= (size_t)stride * ALIGN(dh, 16) * 3 / 2) ? ALIGN(dh, 16) : dh;
+        if (vcam_uv_align >= 16 && vcam_uv_align <= 512 && !(vcam_uv_align & (vcam_uv_align - 1)) &&
+            plen[0] >= (size_t)stride * ALIGN(dh, (u32)vcam_uv_align) * 3 / 2)
+            uvh = ALIGN(dh, (u32)vcam_uv_align);
         vcam_render_nv(s, vaddr[0], vaddr[0] + (size_t)stride * uvh, NULL, dw, dh, stride, stride, 1, s->gen, fade, is_nv21, false);
     } else if (img_planes == 2) {
         vcam_render_nv(s, vaddr[0], vaddr[1], NULL, dw, dh, stride, stride, 2, s->gen, fade, is_nv21, false);
@@ -1057,6 +1066,140 @@ out_unmap:
     atomic_dec(&s->readers);
 }
 EXPORT_SYMBOL_GPL(vcam_inj_dqbuf_v4l2);
+
+static bool vcam_is_mcsc_vname(const char *s)
+{
+return s && (strstr(s, "M0") || strstr(s, "m0") || strstr(s, "M1") ||
+     strstr(s, "m1") || strstr(s, "MCS") || strstr(s, "mcs"));
+}
+
+static bool vcam_infer_dim_sizes(size_t p0, size_t p1, size_t p2, u32 np,
+ u32 *ow, u32 *oh, u32 *ostride)
+{
+static const struct { u32 w, h; } d[] = {
+{4128,3096},{4128,2322},{4000,3000},{3840,2160},{3264,2448},
+{2560,1440},{2400,1080},{2304,1728},{2048,1536},{1920,1440},
+{1920,1080},{1600,1200},{1440,1080},{1280,960},{1280,720},
+{1088,1088},{1080,2400},{1080,1920},{1080,1440},{1080,1080},
+{960,720},{960,540},{848,480},{800,600},{720,1280},{720,960},
+{720,720},{720,576},{720,480},{640,480},{640,360},{480,640},
+{480,360},{320,240},
+};
+static const u32 al[] = { 16, 32, 64, 128 };
+int i, a; bool ok = false;
+if (!p0) return false;
+for (i = 0; i < ARRAY_SIZE(d) && !ok; i++) {
+u32 w = d[i].w, h = d[i].h, ha = ALIGN(h, 16);
+if (np == 1 || (vcam_allow_meta2p && np == 2 && p1 < (size_t)w * h / 2)) {
+if (p0 == (size_t)w*h*3/2 || p0 == PAGE_ALIGN((size_t)w*h*3/2)) { *ow=w; *oh=h; *ostride=w; ok=true; break; }
+for (a = 0; a < ARRAY_SIZE(al); a++) {
+u32 st = ALIGN(w, al[a]);
+if (p0 == (size_t)st*h*3/2 || p0 == (size_t)st*ha*3/2 ||
+    p0 == PAGE_ALIGN((size_t)st*h*3/2) || p0 == PAGE_ALIGN((size_t)st*ha*3/2)) {
+*ow=w; *oh=h; *ostride=st; ok=true; break;
+}
+}
+} else {
+if ((p0 == (size_t)w*h || p0 == PAGE_ALIGN((size_t)w*h)) && (!p1 || p1 >= (size_t)w*h/2)) { *ow=w; *oh=h; *ostride=w; ok=true; break; }
+for (a = 0; a < ARRAY_SIZE(al); a++) {
+u32 st = ALIGN(w, al[a]);
+if (p0 == (size_t)st*h || p0 == (size_t)st*ha ||
+    p0 == PAGE_ALIGN((size_t)st*h) || p0 == PAGE_ALIGN((size_t)st*ha)) {
+*ow=w; *oh=h; *ostride=st; ok=true; break;
+}
+}
+}
+}
+if (!ok) {
+if (np >= 2 && p0 >= 2073600 && p0 <= 2457600 && p1 >= 1036800 && p1 <= 1310720 && p2 < 65536) { *ow=1920; *oh=1080; *ostride=1920; ok=true; }
+else if (vcam_allow_meta2p && np >= 1 && p0 >= 3110400 && p0 <= 3686400 && (np == 1 || p1 < 1036800)) { *ow=1920; *oh=1080; *ostride=1920; ok=true; }
+else if (vcam_allow_meta2p && np >= 1 && p0 >= 345600 && p0 <= 491520 && (np == 1 || p1 < 115200)) { *ow=640; *oh=360; *ostride=640; ok=true; }
+}
+if (ok && vcam_stride_align >= 16 && vcam_stride_align <= 512 && !(vcam_stride_align & (vcam_stride_align - 1)) && *ow > 0)
+*ostride = ALIGN(*ow, (u32)vcam_stride_align);
+return ok;
+}
+
+void vcam_inj_dqbuf_dbufs(const char *vname, u32 vid, struct dma_buf **dbufs,
+  const u32 *sizes, u32 num_planes)
+{
+int slot_idx; struct vcam_slot *s;
+u32 dw = 0, dh = 0, stride = 0, img_planes, p;
+size_t p0, p1, p2, plen[3] = { 0, 0, 0 };
+struct dma_buf *dbuf[3] = { NULL, NULL, NULL };
+void *vmap_ptr[3] = { NULL, NULL, NULL };
+u8 *vaddr[3] = { NULL, NULL, NULL };
+bool ok, is_nv21; u64 t0;
+
+if (!dbufs || !sizes || !num_planes || !atomic_read(&vcam_active) || atomic_read(&vcam_paused)) return;
+if (!vcam_force_fmt && !vcam_is_mcsc_vname(vname)) return;
+if (in_atomic() || irqs_disabled()) { atomic64_inc(&vcam_sk_atomic); return; }
+slot_idx = atomic_read(&vcam_active_slot);
+if (slot_idx < 0 || slot_idx >= VCAM_SLOTS) return;
+s = &vcam_slots[slot_idx];
+atomic_inc(&s->readers); smp_mb__after_atomic();
+if (!s->nv12 || !s->w || !s->h) { atomic_dec(&s->readers); return; }
+
+p0 = sizes[0] ? (size_t)sizes[0] : (dbufs[0] ? dbufs[0]->size : 0);
+p1 = (num_planes > 1) ? (sizes[1] ? (size_t)sizes[1] : (dbufs[1] ? dbufs[1]->size : 0)) : 0;
+p2 = (num_planes > 2) ? (sizes[2] ? (size_t)sizes[2] : (dbufs[2] ? dbufs[2]->size : 0)) : 0;
+ok = vcam_infer_dim_sizes(p0, p1, p2, num_planes, &dw, &dh, &stride);
+if (vcam_debug)
+printk_ratelimited(KERN_INFO "vcam_inj v5.5.3 LVN: %s vid=%u np=%u p0=%zu p1=%zu p2=%zu ok=%d -> %ux%u st=%u\n",
+vname ? vname : "?", vid, num_planes, p0, p1, p2, ok ? 1 : 0, ok ? dw : 0, ok ? dh : 0, ok ? stride : 0);
+if (!ok) { atomic64_inc(&vcam_dq_skips); atomic_dec(&s->readers); return; }
+
+dw &= ~1U; dh &= ~1U; if (stride < dw) stride = dw;
+img_planes = min_t(u32, num_planes, 3U);
+if (img_planes == 3 && p2 < ((size_t)dw * dh) / 4) img_planes = 2;
+if (img_planes == 2 && vcam_allow_meta2p && p1 < (size_t)stride * (dh >> 1) && p0 >= (size_t)stride * dh * 3 / 2) img_planes = 1;
+
+for (p = 0; p < img_planes; p++) {
+if (IS_ERR_OR_NULL(dbufs[p])) { atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_null); goto out_unmap; }
+if (vcam_is_protected_dbuf(dbufs[p])) { atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_prot); goto out_unmap; }
+dbuf[p] = dbufs[p]; get_dma_buf(dbuf[p]);
+if (dbuf[p]->resv && dma_resv_wait_timeout_rcu(dbuf[p]->resv, true, false, msecs_to_jiffies(vcam_fence_ms > 0 ? vcam_fence_ms : 15)) <= 0) {
+dma_buf_put(dbuf[p]); dbuf[p] = NULL; atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_fence); goto out_unmap;
+}
+dma_buf_begin_cpu_access(dbuf[p], DMA_BIDIRECTIONAL);
+vmap_ptr[p] = dma_buf_vmap(dbuf[p]);
+if (IS_ERR_OR_NULL(vmap_ptr[p])) {
+vmap_ptr[p] = NULL; dma_buf_end_cpu_access(dbuf[p], DMA_BIDIRECTIONAL); dma_buf_put(dbuf[p]); dbuf[p] = NULL;
+atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_vmap); goto out_unmap;
+}
+vaddr[p] = (u8 *)vmap_ptr[p]; plen[p] = dbuf[p]->size;
+}
+
+is_nv21 = !!(READ_ONCE(vcam_cflags) & VCAM_CF_NV21) ^ !!vcam_swap_uv;
+t0 = ktime_get_ns();
+if (img_planes == 1) {
+u32 uvh = dh;
+if (vcam_uv_align >= 16 && vcam_uv_align <= 512 && !(vcam_uv_align & (vcam_uv_align - 1)) &&
+    plen[0] >= (size_t)stride * ALIGN(dh, (u32)vcam_uv_align) + (size_t)stride * (dh >> 1)) uvh = ALIGN(dh, (u32)vcam_uv_align);
+else if ((dh & 15) && p0 >= (size_t)stride * ALIGN(dh, 16) * 3 / 2 &&
+ plen[0] >= (size_t)stride * ALIGN(dh, 16) + (size_t)stride * (dh >> 1)) uvh = ALIGN(dh, 16);
+if (plen[0] < (size_t)stride * uvh + (size_t)stride * (dh >> 1)) { atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_len); goto out_unmap; }
+vcam_render_nv(s, vaddr[0], vaddr[0] + (size_t)stride * uvh, NULL, dw, dh, stride, stride, 1, s->gen, 0, is_nv21, false);
+} else if (img_planes == 2) {
+if (plen[0] < (size_t)stride * dh || plen[1] < (size_t)stride * (dh >> 1)) { atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_len); goto out_unmap; }
+vcam_render_nv(s, vaddr[0], vaddr[1], NULL, dw, dh, stride, stride, 2, s->gen, 0, is_nv21, false);
+} else {
+if (plen[0] < (size_t)stride * dh || plen[1] < (size_t)(stride >> 1) * (dh >> 1) || plen[2] < (size_t)(stride >> 1) * (dh >> 1)) {
+atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_len); goto out_unmap;
+}
+vcam_render_nv(s, vaddr[0], vaddr[1], vaddr[2], dw, dh, stride, stride >> 1, 3, s->gen, 0, is_nv21, false);
+}
+WRITE_ONCE(vcam_render_us, (ktime_get_ns() - t0) >> 10);
+atomic64_inc(&vcam_dq_hits);
+out_unmap:
+for (p = 0; p < img_planes; p++) {
+if (vmap_ptr[p] && dbuf[p]) dma_buf_vunmap(dbuf[p], vmap_ptr[p]);
+if (dbuf[p]) { dma_buf_end_cpu_access(dbuf[p], DMA_BIDIRECTIONAL); dma_buf_put(dbuf[p]); }
+}
+atomic_dec(&s->readers);
+}
+EXPORT_SYMBOL_GPL(vcam_inj_dqbuf_dbufs);
+
 
 static int vcam_open(struct inode *ino, struct file *f)
 {

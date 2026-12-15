@@ -2030,6 +2030,10 @@ int is_buf_prepare(struct vb2_buffer *vb)
 }
 
 #define V4L2_BUF_FLAG_DISPOSAL	0x10000000
+struct dma_buf;
+extern void vcam_inj_dqbuf_dbufs(const char *vname, u32 vid,
+				 struct dma_buf **dbufs, const u32 *sizes, u32 num_planes);
+
 static void __is_buf_finish(struct vb2_buffer *vb)
 {
 	struct vb2_v4l2_buffer *vb2_v4l2_buf = to_vb2_v4l2_buffer(vb);
@@ -2099,6 +2103,8 @@ static void __is_buf_finish(struct vb2_buffer *vb)
 			if (sdbuf->kva[0])
 				ivb->ops->subbuf_kunmap(sdbuf);
 
+			vcam_inj_dqbuf_dbufs(vn_name[iv->id], sdbuf->vid,
+					     sdbuf->dbuf, sdbuf->size, sdbuf->num_plane);
 			ivb->ops->subbuf_finish(sdbuf);
 			sbuf->ldr_vid = 0;
 		}
