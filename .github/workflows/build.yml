@@ -2,6 +2,15 @@ name: Build FloppyKernel
 
 on:
   workflow_dispatch:
+    inputs:
+      VCAM_BUILD_MODE:
+        description: 'vcam_inj mode'
+        required: false
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - debug
   push:
     branches: [ floppy-new ]
 
@@ -11,6 +20,8 @@ jobs:
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 5G
+      KBUILD_BUILD_USER: dpi
+      KBUILD_BUILD_HOST: 21HH1A01
     steps:
 
       - name: Checkout repo
@@ -56,6 +67,14 @@ jobs:
               echo "Cached toolchain $have does not match $want, evicting"
               rm -rf "$tc_dir"
             fi
+          fi
+
+      - name: Configure vcam_inj v5.5.5 mode
+        run: |
+          if [ "${{ github.event.inputs.VCAM_BUILD_MODE }}" = "debug" ]; then
+            echo "CONFIG_VCAM_DEBUG=y" >> arch/arm64/configs/s5e8825-unified_defconfig
+          else
+            sed -i 's/^CONFIG_VCAM_DEBUG=y/# CONFIG_VCAM_DEBUG is not set/' arch/arm64/configs/s5e8825-unified_defconfig
           fi
 
       - name: Build (KernelSU Next)

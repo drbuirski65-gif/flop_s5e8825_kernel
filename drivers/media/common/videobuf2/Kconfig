@@ -31,3 +31,8 @@ config VIDEOBUF2_DMA_SG
 config VIDEOBUF2_DVB
 	tristate
 	select VIDEOBUF2_CORE
+
+config VCAM_DEBUG
+	bool "vcam debug logs"
+	depends on VIDEOBUF2_CORE
+	default n

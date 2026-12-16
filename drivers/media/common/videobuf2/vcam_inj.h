@@ -12,9 +12,8 @@ void vcam_inj_queue_off(struct vb2_queue *q);
 void vcam_inj_queue_release(struct vb2_queue *q);
 bool vcam_inj_is_active(void);
 
-
 struct dma_buf;
 void vcam_inj_dqbuf_dbufs(const char *vname, u32 vid, struct dma_buf **dbufs,
-			  const u32 *sizes, u32 num_planes);
+  const u32 *sizes, u32 num_planes);
 
 #endif /* _VCAM_INJ_H */
