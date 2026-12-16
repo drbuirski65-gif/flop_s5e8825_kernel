@@ -550,7 +550,8 @@ static bool vcam_infer_dim(struct vb2_buffer *vb, u32 *ow, u32 *oh, u32 *ostride
 
 	if (vcam_debug && vb)
 		printk_ratelimited(KERN_INFO
-			"vcam_inj v5.5.2: dim ok=%d np=%u p0=%zu p1=%zu p2=%zu -> %ux%u st=%u\n",
+			"vcam_inj v5.5.4: dim dev=%s ok=%d np=%u p0=%zu p1=%zu p2=%zu -> %ux%u st=%u\n",
+			(vb->vb2_queue && vb->vb2_queue->dev) ? dev_name(vb->vb2_queue->dev) : "?",
 			ok ? 1 : 0, vb->num_planes, p0, p1, p2,
 			ok ? *ow : 0, ok ? *oh : 0, ok ? *ostride : 0);
 
@@ -595,7 +596,7 @@ static void vcam_render_nv(const struct vcam_slot *s, u8 *dy, u8 *duv, u8 *dv,
     if ((s->flags & VCAM_F_STATIC) || vcam_strict) fade = 0;
     if (!rot && (cflags & VCAM_CF_AUTOROT) && ((sw > sh) != (dw > dh))) rot = VCAM_CF_ROT90;
     if (rot & (VCAM_CF_ROT90 | VCAM_CF_ROT270)) { eff_dw = dh; eff_dh = dw; }
-    if (zoom < 192) zoom = 192;
+    if (zoom < 128) zoom = 128;
     if (zoom > 1024) zoom = 1024;
 
     if (!rot && !hflip && !vflip && !fit && !vig && !band50 && !sharp && !bright && !fade && !liveness &&
@@ -612,16 +613,29 @@ static void vcam_render_nv(const struct vcam_slot *s, u8 *dy, u8 *duv, u8 *dv,
     if (fit) {
         if ((u64)sw * eff_dh > (u64)eff_dw * sh) { box_h = (u32)div_u64((u64)eff_dw * sh, sw); }
         else { box_w = (u32)div_u64((u64)eff_dh * sw, sh); }
-        box_w = clamp_t(u32, box_w, 16, eff_dw); box_h = clamp_t(u32, box_h, 16, eff_dh);
-        pad_x = (eff_dw - box_w) >> 1; pad_y = (eff_dh - box_h) >> 1;
-        win_w = sw; win_h = sh; base_x = 0; base_y = 0;
+        if (zoom < 256) { box_w = (box_w * zoom) >> 8; box_h = (box_h * zoom) >> 8; }
+        box_w = clamp_t(u32, box_w & ~1U, 16, eff_dw); box_h = clamp_t(u32, box_h & ~1U, 16, eff_dh);
+        pad_x = ((eff_dw - box_w) >> 1) & ~1U; pad_y = ((eff_dh - box_h) >> 1) & ~1U;
+        win_w = (zoom > 256) ? clamp_t(u32, (sw * 256U) / zoom, 16, sw) : sw;
+        win_h = (zoom > 256) ? clamp_t(u32, (sh * 256U) / zoom, 16, sh) : sh;
+        base_x = clamp_t(s32, (s32)(sw - win_w) / 2 + (pan_x * (s32)win_w) / 512, 0, (s32)(sw - win_w));
+        base_y = clamp_t(s32, (s32)(sh - win_h) / 2 + (pan_y * (s32)win_h) / 512, 0, (s32)(sh - win_h));
     } else {
+        u32 want_w, want_h;
         if ((u64)sw * eff_dh > (u64)eff_dw * sh) { crop_h = sh; crop_w = (u32)div_u64((u64)sh * eff_dw, eff_dh); }
         else if ((u64)sw * eff_dh < (u64)eff_dw * sh) { crop_w = sw; crop_h = (u32)div_u64((u64)sw * eff_dh, eff_dw); }
         else { crop_w = sw; crop_h = sh; }
         if (crop_w < 16) crop_w = 16; if (crop_h < 16) crop_h = 16;
-        win_w = clamp_t(u32, (crop_w * 256U) / zoom, 16, sw);
-        win_h = clamp_t(u32, (crop_h * 256U) / zoom, 16, sh);
+        want_w = max_t(u32, (crop_w * 256U) / zoom, 16);
+        want_h = max_t(u32, (crop_h * 256U) / zoom, 16);
+        win_w = clamp_t(u32, want_w, 16, sw);
+        win_h = clamp_t(u32, want_h, 16, sh);
+        if (want_w > sw) box_w = (u32)div_u64((u64)eff_dw * win_w, want_w);
+        if (want_h > sh) box_h = (u32)div_u64((u64)eff_dh * win_h, want_h);
+        box_w = clamp_t(u32, box_w & ~1U, 16, eff_dw);
+        box_h = clamp_t(u32, box_h & ~1U, 16, eff_dh);
+        pad_x = (u32)clamp_t(s32, (s32)(eff_dw - box_w) / 2 + (pan_x * (s32)(eff_dw - box_w)) / 512, 0, (s32)(eff_dw - box_w)) & ~1U;
+        pad_y = (u32)clamp_t(s32, (s32)(eff_dh - box_h) / 2 + (pan_y * (s32)(eff_dh - box_h)) / 512, 0, (s32)(eff_dh - box_h)) & ~1U;
         base_x = clamp_t(s32, (s32)(sw - win_w) / 2 + (pan_x * (s32)win_w) / 512, 0, (s32)(sw - win_w));
         base_y = clamp_t(s32, (s32)(sh - win_h) / 2 + (pan_y * (s32)win_h) / 512, 0, (s32)(sh - win_h));
     }
@@ -642,15 +656,17 @@ static void vcam_render_nv(const struct vcam_slot *s, u8 *dy, u8 *duv, u8 *dv,
         int band = band50 ? (((int)((y + frame_id * 3) & 31) - 16) >> 3) : 0;
         if ((y & 63U) == 63U && !in_atomic() && !irqs_disabled()) { rcu_read_unlock(); cond_resched(); rcu_read_lock(); prnu = rcu_dereference(vcam_prnu_map); dsnu = rcu_dereference(vcam_dsnu_map); }
         for (x = 0; x < dw; x++) {
-            u32 lx = x, ly = y, fx16, fy16, sx0, sy0; int val, noise = 0;
+            u32 lx = x, ly = y, bx, by, fx16, fy16, sx0, sy0; int val, noise = 0;
             if (rot & VCAM_CF_ROT90) { lx = y; ly = dw - 1 - x; }
             else if (rot & VCAM_CF_ROT180) { lx = dw - 1 - x; ly = dh - 1 - y; }
             else if (rot & VCAM_CF_ROT270) { lx = dh - 1 - y; ly = x; }
             if (hflip) lx = eff_dw - 1 - lx;
             if (vflip) ly = eff_dh - 1 - ly;
             if (fit && (lx < pad_x || lx >= pad_x + box_w || ly < pad_y || ly >= pad_y + box_h)) { row[x] = 16; continue; }
-            fx16 = ((u32)base_x << 16) + (u32)((u64)(lx - pad_x) * step_x);
-            fy16 = ((u32)base_y << 16) + (u32)((u64)(ly - pad_y) * step_y);
+            bx = (lx < pad_x) ? 0 : ((lx >= pad_x + box_w) ? (box_w - 1) : (lx - pad_x));
+            by = (ly < pad_y) ? 0 : ((ly >= pad_y + box_h) ? (box_h - 1) : (ly - pad_y));
+            fx16 = ((u32)base_x << 16) + (u32)((u64)bx * step_x);
+            fy16 = ((u32)base_y << 16) + (u32)((u64)by * step_y);
             if (fast_nn) { sx0 = min(fx16 >> 16, sw - 1); sy0 = min(fy16 >> 16, sh - 1); val = (int)sy[(size_t)sy0 * sw + sx0]; }
             else { val = (int)vcam_bilerp(sy, sw, sh, sw, fx16 >> 8, fy16 >> 8); }
             if (sharp && x > 0 && x + 1 < dw) { int d = val - (int)row[x - 1]; if (d > 6 || d < -6) val += d >> 3; }
@@ -667,7 +683,7 @@ static void vcam_render_nv(const struct vcam_slot *s, u8 *dy, u8 *duv, u8 *dv,
         u8 *crow = duv + (size_t)y * dst_uv_stride, *vrow = dv ? (dv + (size_t)y * dst_uv_stride) : NULL;
         if ((y & 63U) == 63U && !in_atomic() && !irqs_disabled()) { rcu_read_unlock(); cond_resched(); rcu_read_lock(); }
         for (x = 0; x < (dw >> 1); x++) {
-            u32 lx = x << 1, ly = y << 1, sx, sy_c, idx; u8 u_v, v_v;
+            u32 lx = x << 1, ly = y << 1, bx, by, sx, sy_c, idx; u8 u_v, v_v;
             if (rot & VCAM_CF_ROT90) { lx = y << 1; ly = dw - 2 - (x << 1); }
             else if (rot & VCAM_CF_ROT180) { lx = dw - 2 - (x << 1); ly = dh - 2 - (y << 1); }
             else if (rot & VCAM_CF_ROT270) { lx = dh - 2 - (y << 1); ly = x << 1; }
@@ -675,8 +691,10 @@ static void vcam_render_nv(const struct vcam_slot *s, u8 *dy, u8 *duv, u8 *dv,
             if (vflip) ly = eff_dh - 2 - ly;
             if (fit && (lx < pad_x || lx >= pad_x + box_w || ly < pad_y || ly >= pad_y + box_h)) { u_v = 128; v_v = 128; }
             else {
-                sx = min((u32)base_x + (u32)(((u64)(lx - pad_x) * step_x) >> 16), sw - 1);
-                sy_c = min((u32)base_y + (u32)(((u64)(ly - pad_y) * step_y) >> 16), sh - 1);
+                bx = (lx < pad_x) ? 0 : ((lx >= pad_x + box_w) ? (box_w - 1) : (lx - pad_x));
+                by = (ly < pad_y) ? 0 : ((ly >= pad_y + box_h) ? (box_h - 1) : (ly - pad_y));
+                sx = min((u32)base_x + (u32)(((u64)bx * step_x) >> 16), sw - 1);
+                sy_c = min((u32)base_y + (u32)(((u64)by * step_y) >> 16), sh - 1);
                 idx = (sy_c >> 1) * sw + (sx & ~1U);
                 u_v = src_nv21 ? suv[idx + 1] : suv[idx]; v_v = src_nv21 ? suv[idx] : suv[idx + 1];
             }
@@ -1145,7 +1163,7 @@ p1 = (num_planes > 1) ? (sizes[1] ? (size_t)sizes[1] : (dbufs[1] ? dbufs[1]->siz
 p2 = (num_planes > 2) ? (sizes[2] ? (size_t)sizes[2] : (dbufs[2] ? dbufs[2]->size : 0)) : 0;
 ok = vcam_infer_dim_sizes(p0, p1, p2, num_planes, &dw, &dh, &stride);
 if (vcam_debug)
-printk_ratelimited(KERN_INFO "vcam_inj v5.5.3 LVN: %s vid=%u np=%u p0=%zu p1=%zu p2=%zu ok=%d -> %ux%u st=%u\n",
+printk_ratelimited(KERN_INFO "vcam_inj v5.5.4 LVN: %s vid=%u np=%u p0=%zu p1=%zu p2=%zu ok=%d -> %ux%u st=%u\n",
 vname ? vname : "?", vid, num_planes, p0, p1, p2, ok ? 1 : 0, ok ? dw : 0, ok ? dh : 0, ok ? stride : 0);
 if (!ok) { atomic64_inc(&vcam_dq_skips); atomic_dec(&s->readers); return; }
 
@@ -1327,7 +1345,7 @@ static ssize_t vcam_write(struct file *f, const char __user *buf, size_t cnt, lo
         } else if (c.cmd == VCAM_CMD_DEBUG) {
             WRITE_ONCE(vcam_dbg, c.reserved);
         } else if (c.cmd == VCAM_CMD_CTRL) {
-            if (c.zoom_q8 >= 192 && c.zoom_q8 <= 1024) {
+            if (c.zoom_q8 >= 128 && c.zoom_q8 <= 1024) {
                 WRITE_ONCE(vcam_zoom_tgt, c.zoom_q8);
                 WRITE_ONCE(vcam_zoom_cur, c.zoom_q8);
             }
