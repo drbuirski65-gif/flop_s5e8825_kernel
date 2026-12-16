@@ -117,7 +117,7 @@
 
 #define VCAM_SLOTS         3
 #define VCAM_MAX_STREAMS   64
-#define VCAM_VMAP_CACHE_SZ 32
+#define VCAM_VMAP_CACHE_SZ 64
 #define VCAM_MAX_DIM       8192U
 #define VCAM_MIN_DIM       64U
 #define VCAM_MAX_PAYLOAD   (32U * 1024U * 1024U)
@@ -164,10 +164,13 @@ u8 active, fade, warmup_left;
 unsigned long last_jiffies;
 };
 
-struct vcam_vmap_ent { struct dma_buf *dbuf; void *vaddr; unsigned long last_used; };
+struct vcam_vmap_ent { struct dma_buf *dbuf; void *vaddr; unsigned long last_used; atomic_t refs; };
 struct vcam_dim { u32 w, h; };
 static const struct vcam_dim vcam_dims[] = {
-{4128, 3096}, {4128, 2322}, {4000, 3000}, {3840, 2160},
+{4128, 3096}, {4128, 2322}, {4000, 3000}, {4000, 2252},
+{4000, 2250}, {4000, 1800}, {3840, 2160}, {3264, 2448},
+{3000, 3000}, {2340, 1080}, {2336, 1080}, {2048, 1536},
+{1600, 900},  {1440, 1440}, {1088, 1088},
 {2560, 1440}, {2400, 1080}, {1920, 1080}, {1600, 1200},
 {1440, 1080}, {1280, 960},  {1280, 720},  {1080, 2400},
 {1080, 1920}, {1080, 1440}, {1080, 1080}, {960, 720},
@@ -225,7 +228,7 @@ static atomic64_t vcam_sk_prot = ATOMIC64_INIT(0), vcam_sk_fence = ATOMIC64_INIT
 
 static int vcam_strict = 1; module_param(vcam_strict, int, 0600);
 static int vcam_all_streams = 1; module_param(vcam_all_streams, int, 0600);
-static int vcam_swap_uv = 0; module_param(vcam_swap_uv, int, 0600);
+static int vcam_swap_uv = 1; module_param(vcam_swap_uv, int, 0600);
 static int vcam_stride_align = 0; module_param(vcam_stride_align, int, 0600);
 static int vcam_uv_align = 0; module_param(vcam_uv_align, int, 0600);
 static int vcam_force_fmt = 0; module_param(vcam_force_fmt, int, 0600);
@@ -247,7 +250,7 @@ vfree(m->data); kfree(m);
 
 static void *vcam_vmap_cached(struct dma_buf *dbuf)
 {
-int i, free_idx = -1, oldest_idx = 0;
+int i, free_idx = -1, oldest_idx = -1;
 unsigned long oldest_j = jiffies;
 void *v;
 
@@ -255,19 +258,25 @@ if (!dbuf) return NULL;
 mutex_lock(&vcam_vmap_mtx);
 for (i = 0; i < VCAM_VMAP_CACHE_SZ; i++) {
 if (vcam_vmap_pool[i].dbuf == dbuf) {
+atomic_inc(&vcam_vmap_pool[i].refs);
 vcam_vmap_pool[i].last_used = jiffies;
 v = vcam_vmap_pool[i].vaddr;
 mutex_unlock(&vcam_vmap_mtx);
 return v;
 }
 if (!vcam_vmap_pool[i].dbuf && free_idx < 0) free_idx = i;
-if (vcam_vmap_pool[i].dbuf && time_before(vcam_vmap_pool[i].last_used, oldest_j)) {
+if (vcam_vmap_pool[i].dbuf && atomic_read(&vcam_vmap_pool[i].refs) == 0 &&
+    (oldest_idx < 0 || time_before(vcam_vmap_pool[i].last_used, oldest_j))) {
 oldest_j = vcam_vmap_pool[i].last_used; oldest_idx = i;
 }
 }
 v = dma_buf_vmap(dbuf);
 if (IS_ERR_OR_NULL(v)) { mutex_unlock(&vcam_vmap_mtx); return NULL; }
 if (free_idx < 0) {
+if (oldest_idx < 0) {
+mutex_unlock(&vcam_vmap_mtx);
+return v;
+}
 free_idx = oldest_idx;
 if (vcam_vmap_pool[free_idx].dbuf && vcam_vmap_pool[free_idx].vaddr) {
 dma_buf_vunmap(vcam_vmap_pool[free_idx].dbuf, vcam_vmap_pool[free_idx].vaddr);
@@ -278,8 +287,26 @@ get_dma_buf(dbuf);
 vcam_vmap_pool[free_idx].dbuf = dbuf;
 vcam_vmap_pool[free_idx].vaddr = v;
 vcam_vmap_pool[free_idx].last_used = jiffies;
+atomic_set(&vcam_vmap_pool[free_idx].refs, 1);
 mutex_unlock(&vcam_vmap_mtx);
 return v;
+}
+
+static void vcam_vmap_release(struct dma_buf *dbuf, void *vaddr)
+{
+int i;
+if (!dbuf || !vaddr) return;
+mutex_lock(&vcam_vmap_mtx);
+for (i = 0; i < VCAM_VMAP_CACHE_SZ; i++) {
+if (vcam_vmap_pool[i].dbuf == dbuf && vcam_vmap_pool[i].vaddr == vaddr) {
+if (atomic_read(&vcam_vmap_pool[i].refs) > 0)
+atomic_dec(&vcam_vmap_pool[i].refs);
+mutex_unlock(&vcam_vmap_mtx);
+return;
+}
+}
+mutex_unlock(&vcam_vmap_mtx);
+dma_buf_vunmap(dbuf, vaddr);
 }
 
 static void vcam_vmap_purge_all(void)
@@ -287,7 +314,7 @@ static void vcam_vmap_purge_all(void)
 int i;
 mutex_lock(&vcam_vmap_mtx);
 for (i = 0; i < VCAM_VMAP_CACHE_SZ; i++) {
-if (vcam_vmap_pool[i].dbuf) {
+if (vcam_vmap_pool[i].dbuf && atomic_read(&vcam_vmap_pool[i].refs) == 0) {
 if (vcam_vmap_pool[i].vaddr)
 dma_buf_vunmap(vcam_vmap_pool[i].dbuf, vcam_vmap_pool[i].vaddr);
 dma_buf_put(vcam_vmap_pool[i].dbuf);
@@ -756,7 +783,7 @@ void vcam_inj_dqbuf_v4l2(struct vb2_buffer *vb)
 struct vb2_queue *q; int slot_idx; struct vcam_slot *s;
 u32 dw = 0, dh = 0, stride = 0, pixfmt = 0, img_planes, p; u8 fade = 0;
 bool is_nv21, is_yv12, warmup_skip = false;
-u8 *vaddr[3] = { NULL, NULL, NULL }; struct dma_buf *dbuf[3] = { NULL, NULL, NULL };
+u8 *vaddr[3] = { NULL, NULL, NULL }; void *mvaddr[3] = { NULL, NULL, NULL }; struct dma_buf *dbuf[3] = { NULL, NULL, NULL };
 size_t plen[3] = { 0, 0, 0 }; u64 t0;
 
 if (!vb || !vb->vb2_queue) return;
@@ -813,6 +840,7 @@ dma_buf_put(dbuf[p]); dbuf[p] = NULL; atomic64_inc(&vcam_dq_skips); atomic64_inc
 dma_buf_begin_cpu_access(dbuf[p], DMA_BIDIRECTIONAL);
 vaddr[p] = vcam_vmap_cached(dbuf[p]);
 if (!vaddr[p]) { dma_buf_end_cpu_access(dbuf[p], DMA_BIDIRECTIONAL); dma_buf_put(dbuf[p]); dbuf[p] = NULL; atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_vmap); goto out_unmap; }
+mvaddr[p] = vaddr[p];
 }
 if (!vaddr[p]) { atomic64_inc(&vcam_dq_skips); atomic64_inc(&vcam_sk_null); goto out_unmap; }
 vaddr[p] += off;
@@ -843,14 +871,18 @@ WRITE_ONCE(vcam_render_us, (ktime_get_ns() - t0) >> 10);
 atomic64_inc(&vcam_dq_hits);
 vcam_update_stream_gen(q, s->gen, true);
 out_unmap:
-for (p = 0; p < img_planes; p++) if (dbuf[p]) { dma_buf_end_cpu_access(dbuf[p], DMA_BIDIRECTIONAL); dma_buf_put(dbuf[p]); }
+for (p = 0; p < img_planes; p++) if (dbuf[p]) { dma_buf_end_cpu_access(dbuf[p], DMA_BIDIRECTIONAL); if (mvaddr[p]) vcam_vmap_release(dbuf[p], mvaddr[p]); dma_buf_put(dbuf[p]); }
 atomic_dec(&s->readers);
 }
 EXPORT_SYMBOL_GPL(vcam_inj_dqbuf_v4l2);
 
 static bool vcam_is_mcsc_vname(const char *s)
 {
-return s && (strstr(s, "M0") || strstr(s, "m0") || strstr(s, "M1") || strstr(s, "m1") || strstr(s, "MCS") || strstr(s, "mcs"));
+if (!s) return false;
+return strstr(s, "M0") || strstr(s, "m0") || strstr(s, "M1") || strstr(s, "m1") ||
+       strstr(s, "M2P") || strstr(s, "m2p") || strstr(s, "M3P") || strstr(s, "m3p") ||
+       strstr(s, "M4P") || strstr(s, "m4p") || strstr(s, "M5P") || strstr(s, "m5p") ||
+       strstr(s, "MCS") || strstr(s, "mcs");
 }
 
 static bool vcam_infer_dim_sizes(size_t p0, size_t p1, size_t p2, u32 np, u32 *ow, u32 *oh, u32 *ostride)
@@ -928,7 +960,7 @@ vcam_render_nv(s, vaddr[0], vaddr[1], vaddr[2], dw, dh, stride, stride >> 1, 3, 
 WRITE_ONCE(vcam_render_us, (ktime_get_ns() - t0) >> 10);
 atomic64_inc(&vcam_dq_hits);
 out_unmap:
-for (p = 0; p < img_planes; p++) if (dbuf[p]) { dma_buf_end_cpu_access(dbuf[p], DMA_BIDIRECTIONAL); dma_buf_put(dbuf[p]); }
+for (p = 0; p < img_planes; p++) if (dbuf[p]) { dma_buf_end_cpu_access(dbuf[p], DMA_BIDIRECTIONAL); if (vaddr[p]) vcam_vmap_release(dbuf[p], vaddr[p]); dma_buf_put(dbuf[p]); }
 atomic_dec(&s->readers);
 }
 EXPORT_SYMBOL_GPL(vcam_inj_dqbuf_dbufs);
