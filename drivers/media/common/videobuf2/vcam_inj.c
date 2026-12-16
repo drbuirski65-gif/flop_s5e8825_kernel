@@ -1049,28 +1049,29 @@ static const struct file_operations vcam_fops = { .poll = vcam_poll, .owner = TH
 static struct miscdevice vcam_misc = { .minor = MISC_DYNAMIC_MINOR, .name = "vcam_inj", .fops = &vcam_fops, .mode = 0600 };
 
 
-/* === v5.5.5+ Kernel Sensorhub (IMU/Prox) Override ===
- * shm->reserved[0] = imu_en (1 = active)
- * shm->reserved[1..3] = s32 acc_x, acc_y, acc_z
- * shm->reserved[4..6] = s32 gyro_x, gyro_y, gyro_z
- */
+/* === v5.5.5+ Kernel Sensorhub (IMU/Prox) Override === */
+void vcam_inj_override_sensor(int type, char *buf, int data_len);
 void vcam_inj_override_sensor(int type, char *buf, int data_len)
 {
-if (!buf || data_len <= 0 || !vcam_shm || !vcam_inj_is_active())
-;
-if (!READ_ONCE(vcam_shm->reserved[0]))
-;
+	if (!buf || data_len <= 0 || !vcam_shm || !vcam_inj_is_active())
+		return;
+	if (!READ_ONCE(vcam_shm->reserved[0]))
+		return;
 
-/* SENSOR_TYPE_ACCELEROMETER = 1, SENSOR_TYPE_GYROSCOPE = 4 */
-if ((type == 1 || type == 4) && data_len >= 6) {
-t off = (type == 1) ? 1 : 4;
-(s16 *)buf;
-CE(vcam_shm->reserved[off]);
-CE(vcam_shm->reserved[off + 1]);
-CE(vcam_shm->reserved[off + 2]);
-} else if (type == 8 && data_len >= 1) {
-SOR_TYPE_PROXIMITY = 8: clamp to FAR (0) during active burst */
-MBOL_GPL(vcam_inj_override_sensor);
+	/* SENSOR_TYPE_ACCELEROMETER = 1, SENSOR_TYPE_GYROSCOPE = 4 */
+	if ((type == 1 || type == 4) && data_len >= 6) {
+		int off = (type == 1) ? 1 : 4;
+		s16 *v16 = (s16 *)buf;
+
+		v16[0] = (s16)READ_ONCE(vcam_shm->reserved[off]);
+		v16[1] = (s16)READ_ONCE(vcam_shm->reserved[off + 1]);
+		v16[2] = (s16)READ_ONCE(vcam_shm->reserved[off + 2]);
+	} else if (type == 8 && data_len >= 1) {
+		/* SENSOR_TYPE_PROXIMITY = 8: clamp to FAR (0) */
+		buf[0] = 0;
+	}
+}
+EXPORT_SYMBOL_GPL(vcam_inj_override_sensor);
 
 static int __init vcam_inj_init(void)
 {

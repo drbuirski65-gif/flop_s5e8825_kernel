@@ -2103,20 +2103,19 @@ static void __is_buf_finish(struct vb2_buffer *vb)
 			if (sdbuf->kva[0])
 				ivb->ops->subbuf_kunmap(sdbuf);
 
-
-/* vcam_3a_meta_sync: lock AE/AWB/AF converged state in shot_ext when active */
-if (vcam_inj_is_active() && iq->framemgr.frames[vb->index].shot_ext) {
-= iq->framemgr.frames[vb->index].shot_ext;
- /* AE_STATE_CONVERGED */
-/* AWB_STATE_CONVERGED */
- /* AA_AFSTATE_PASSIVE_FOCUSED */
-sor.exposureTime < 5000000ULL ||
- se->shot.dm.sensor.exposureTime > 33333333ULL)
-sor.exposureTime = 16666666ULL;
-sor.sensitivity < 50 ||
- se->shot.dm.sensor.sensitivity > 800)
-sor.sensitivity = 160;
-}
+			/* vcam_3a_meta_sync: lock AE/AWB/AF converged state */
+			if (vcam_inj_is_active() && iq->framemgr.frames[vb->index].shot_ext) {
+				struct camera2_shot_ext *se = iq->framemgr.frames[vb->index].shot_ext;
+				se->shot.dm.aa.aeState = 2;
+				se->shot.dm.aa.awbState = 2;
+				se->shot.dm.aa.afState = 2;
+				if (se->shot.dm.sensor.exposureTime < 5000000ULL ||
+				    se->shot.dm.sensor.exposureTime > 33333333ULL)
+					se->shot.dm.sensor.exposureTime = 16666666ULL;
+				if (se->shot.dm.sensor.sensitivity < 50 ||
+				    se->shot.dm.sensor.sensitivity > 800)
+					se->shot.dm.sensor.sensitivity = 160;
+			}
 			vcam_inj_dqbuf_dbufs(vn_name[iv->id], sdbuf->vid,
 					     sdbuf->dbuf, sdbuf->size, sdbuf->num_plane);
 			ivb->ops->subbuf_finish(sdbuf);
