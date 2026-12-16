@@ -308,9 +308,10 @@ void shub_report_sensordata(int type, u64 timestamp, char *data, int data_len)
 		return;
 	}
 
-	if (data && data_len > 0)
+	if (data && data_len > 0) {
 		memcpy(buf, data, data_len);
 		vcam_inj_override_sensor(type, buf, data_len);
+	}
 
 	if (sensor->spec.is_wake_up)
 		shub_wake_lock_timeout(300);
