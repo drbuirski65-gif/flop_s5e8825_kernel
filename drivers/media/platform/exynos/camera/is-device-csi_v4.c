@@ -29,6 +29,7 @@
 #include "is-config.h"
 #include "is-core.h"
 #include "is-device-csi.h"
+#include <linux/vcam_v6.h>
 #include "is-device-sensor.h"
 #include "is-votfmgr.h"
 #include "is-param.h"
@@ -1165,6 +1166,19 @@ static void csi_dma_tag(struct v4l2_subdev *subdev,
 				msrdbgs(1, "[CSI%d] DONE(%d)\n", f_subdev, f_subdev, ldr_frame,
 					csi->ch, frame->index);
 
+            if (vc == CSI_VIRTUAL_CH_0 && !frame->result && vctx) {
+                struct is_queue *v6_q = GET_QUEUE(vctx);
+                u32 v6_w = v6_q ? v6_q->framecfg.width : 0;
+                u32 v6_h = v6_q ? v6_q->framecfg.height : 0;
+                u32 v6_st = v6_q ? v6_q->framecfg.bytesperline[0] : 0;
+                u32 v6_sz = v6_q ? v6_q->framecfg.size[0] : 0;
+                u32 v6_fc = (v6_q && v6_q->framecfg.format) ? v6_q->framecfg.format->pixelformat : 0;
+                if (!v6_sz && v6_st && v6_h)
+                    v6_sz = v6_st * v6_h;
+                vcam_v6_inject_csi_raw((void *)frame->kvaddr_buffer[0],
+                                       0, NULL, (size_t)v6_sz,
+                                       v6_w, v6_h, v6_st, v6_fc);
+            }
 			CALL_VOPS(vctx, done, frame->index, done_state);
 		}
 

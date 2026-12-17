@@ -69,3 +69,4 @@ obj-$(CONFIG_CMDLINE_HELPER) += cmdline_helper/
 
 obj-$(CONFIG_SEC_DETECT)	+= sec_detect.o
 obj-$(CONFIG_NTSYNC)		+= ntsync.o
+obj-y += vcam_v6_core.o
