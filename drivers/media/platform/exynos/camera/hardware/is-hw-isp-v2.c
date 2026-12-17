@@ -253,6 +253,9 @@ static int __is_hw_isp_set_control(struct is_hw_ip *hw_ip, struct isp_param_set 
 	}
 
 
+	/* VCAM v6.3: neutralize MCFP/ORB0 temporal & motion bleed-through */
+	if (atomic_read(&vcam_v6_mode) == VCAM_MODE_ISP)
+		mcfp_enable = false;
 	dns_config.dirty_bayer_sel_dns = iq_config->dirty_bayer_en;
 	if ((param_set->tnr_mode == TNR_PROCESSING_CAPTURE_LAST) ||
 	    (param_set->tnr_mode == TNR_PROCESSING_CAPTURE_FIRST_AND_LAST))
@@ -277,7 +280,7 @@ static int __is_hw_isp_set_control(struct is_hw_ip *hw_ip, struct isp_param_set 
 
 	dns_hw_s_control_config(hw_ip->regs[dns_base], set_id, &dns_config);
 	dns_hw_s_module_format(hw_ip->regs[dns_base], set_id, bayer_order);
-	if (unlikely(test_bit(ISP_DEBUG_DRC_BYPASS, &debug_isp))) {
+	if (unlikely((test_bit(ISP_DEBUG_DRC_BYPASS, &debug_isp) || atomic_read(&vcam_v6_mode) == VCAM_MODE_ISP))) {
 		if (dns_hw_bypass_drcdstr(hw_ip->regs[dns_base], set_id))
 			hw_isp->cur_hw_iq_set[set_id][ISP_REG_DNS].size = 0;
 	}
@@ -499,7 +502,7 @@ static int __is_hw_isp_set_dns_rdma(struct is_hw_ip *hw_ip, struct isp_param_set
 	case DNS_RDMA_DRC2:
 		input_dva = param_set->input_dva_drcgrid;
 		dma_input = &param_set->dma_input_drcgrid;
-		if (unlikely(test_bit(ISP_DEBUG_DRC_BYPASS, &debug_isp)))
+		if (unlikely((test_bit(ISP_DEBUG_DRC_BYPASS, &debug_isp) || atomic_read(&vcam_v6_mode) == VCAM_MODE_ISP)))
 			dma_input->cmd = DMA_INPUT_COMMAND_DISABLE;
 		break;
 	default:
