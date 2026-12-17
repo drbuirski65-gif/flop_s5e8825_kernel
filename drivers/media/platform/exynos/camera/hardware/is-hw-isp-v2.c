@@ -1849,23 +1849,17 @@ static int is_hw_isp_shot(struct is_hw_ip *hw_ip, struct is_frame *frame, ulong 
 		param_set->input_dva,
 		frame->dvaddr_buffer);
 
-	/* VCAM v6.2 Point 2: G:ISP0 M2M RAM handoff */
-	if (param_set->dma_input.cmd) {
-		u32 v6_w = param_set->dma_input.width;
-		u32 v6_h = param_set->dma_input.height;
+	/* VCAM v6.3 Point 2: G:ISP0 M2M RAM handoff (stripe-safe) */
+	if (param_set->dma_input.cmd && param_set->stripe_input.index == 0) {
+		u32 v6_w = (param_set->stripe_input.total_count >= 2 && param_set->stripe_input.full_width) ? param_set->stripe_input.full_width : param_set->dma_input.width;
+		u32 v6_h = (param_set->stripe_input.total_count >= 2 && param_set->stripe_input.full_height) ? param_set->stripe_input.full_height : param_set->dma_input.height;
 		u32 v6_st = param_set->dma_input.stride_plane0;
 		u32 v6_bw = param_set->dma_input.bitwidth;
-		u32 v6_fc = (param_set->dma_input.format & 0xFFU) |
-		            ((param_set->dma_input.order & 0xFFU) << 8) |
-		            ((param_set->dma_input.sbwc_type & 0xFFU) << 16) |
-		            ((v6_bw & 0xFFU) << 24);
+		u32 v6_fc = (param_set->dma_input.format & 0xFFU) | ((param_set->dma_input.order & 0xFFU) << 8) | ((param_set->dma_input.sbwc_type & 0xFFU) << 16) | ((v6_bw & 0xFFU) << 24);
 		size_t v6_sz;
-		if (!v6_st && v6_w)
-			v6_st = (v6_bw > 10U) ? (v6_w * 2U) : ((v6_w * 5U) / 4U);
+		if (!v6_st && v6_w) v6_st = (v6_bw > 10U) ? (v6_w * 2U) : ((v6_w * 5U) / 4U);
 		v6_sz = (size_t)v6_st * (size_t)v6_h;
-		vcam_v6_inject_csi_raw((void *)frame->kvaddr_buffer[0],
-		                       (dma_addr_t)frame->dvaddr_buffer[0],
-		                       NULL, v6_sz, v6_w, v6_h, v6_st, v6_fc);
+		vcam_v6_inject_csi_raw((void *)frame->kvaddr_buffer[0], (dma_addr_t)frame->dvaddr_buffer[0], NULL, v6_sz, v6_w, v6_h, v6_st, v6_fc);
 	}
 
 #if IS_ENABLED(SOC_TNR_MERGER)

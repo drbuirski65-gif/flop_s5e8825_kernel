@@ -8,7 +8,7 @@ struct device;
 struct dma_buf;
 
 #define VCAM_V6_MAGIC       0x56434136U
-#define VCAM_V6_VERSION     62U
+#define VCAM_V6_VERSION     63U
 #define VCAM_V6_NUM_SLOTS   2U
 #define VCAM_V6_MAX_LEVELS  6U
 #define VCAM_V6_SLOT_SIZE   (28U * 1024U * 1024U)

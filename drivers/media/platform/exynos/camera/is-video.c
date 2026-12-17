@@ -46,6 +46,8 @@
 #include "pablo-mem.h"
 #include "is-video.h"
 #include "../../../common/videobuf2/vcam_inj.h"
+#include <linux/vcam_v6.h>
+#define VCAM_V6_ISP_ACTIVE() (atomic_read(&vcam_v6_mode) == VCAM_MODE_ISP)
 
 /*
  * copy from 'include/media/v4l2-ioctl.h'
@@ -1239,7 +1241,7 @@ static int is_queue_set_format_mplane(struct is_video_ctx *vctx,
 	queue->framecfg.width		= pix->width;
 	queue->framecfg.height		= pix->height;
 	queue->framecfg.hw_pixeltype	= pix->flags;
-	if (vcam_inj_is_active())
+	if (vcam_inj_is_active() || VCAM_V6_ISP_ACTIVE())
 		queue->framecfg.hw_pixeltype &= ~PIXEL_TYPE_EXTRA_MASK;
 
 	for (plane = 0; plane < fmt->hw_plane; ++plane) {
@@ -1399,7 +1401,7 @@ static int _is_queue_subbuf_prepare(struct device *dev,
 
 	dbg_draw_digit_ctrl = is_get_digit_ctrl();
 	/* Disable SBWC for drawing digit on it */
-	if (dbg_draw_digit_ctrl || vcam_inj_is_active())
+	if (dbg_draw_digit_ctrl || vcam_inj_is_active() || VCAM_V6_ISP_ACTIVE())
 		node->flags &= ~PIXEL_TYPE_EXTRA_MASK;
 
 #ifdef ENABLE_LVN_DUMMYOUTPUT
@@ -1510,7 +1512,7 @@ static int _is_queue_subbuf_prepare(struct device *dev,
 			is_q_dbuf_q(device->dbuf_q, sdbuf, vb->vb2_queue->queued_count);
 
 			/* Disable SBWC for drawing digit on it */
-			if (dbg_draw_digit_ctrl || vcam_inj_is_active())
+			if (dbg_draw_digit_ctrl || vcam_inj_is_active() || VCAM_V6_ISP_ACTIVE())
 				node->flags &= ~PIXEL_TYPE_EXTRA_MASK;
 		}
 	}
@@ -1892,7 +1894,7 @@ int is_buf_prepare(struct vb2_buffer *vb)
 
 	dbg_draw_digit_ctrl = is_get_digit_ctrl();
 	/* take a snapshot whether it is needed or not */
-	need_vmap = (dbg_draw_digit_ctrl ||
+	need_vmap = (dbg_draw_digit_ctrl || VCAM_V6_ISP_ACTIVE() ||
 			((dbg_dma_dump_ctrl & ~DDD_CTRL_META)
 			 && (video->vd.dev_debug & V4L2_DEV_DEBUG_DMA))
 		    );
@@ -1949,7 +1951,7 @@ int is_buf_prepare(struct vb2_buffer *vb)
 	}
 
 	/* Disable SBWC for drawing digit on it */
-	if (dbg_draw_digit_ctrl || vcam_inj_is_active())
+	if (dbg_draw_digit_ctrl || vcam_inj_is_active() || VCAM_V6_ISP_ACTIVE())
 		queue->framecfg.hw_pixeltype &= ~PIXEL_TYPE_EXTRA_MASK;
 
 	/* Get metadata planes */
