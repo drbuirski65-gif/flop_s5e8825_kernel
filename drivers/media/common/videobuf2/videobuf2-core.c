@@ -1940,18 +1940,18 @@ int vb2_core_dqbuf(struct vb2_queue *q, unsigned int *pindex, void *pb,
 		*pindex = vb->index;
 
 	/* Fill buffer information for the userspace */
-    if (vb && vb->num_planes > 0) {
-        struct dma_buf *v6_db0 = vb->planes[0].dbuf;
-        size_t v6_s0 = v6_db0 ? v6_db0->size : (size_t)vb->planes[0].length;
-        void *v6_v0 = v6_db0 ? NULL : vb2_plane_vaddr(vb, 0);
-        struct dma_buf *v6_db1 = (vb->num_planes >= 2) ? vb->planes[1].dbuf : NULL;
-        size_t v6_s1 = (vb->num_planes >= 2) ? (v6_db1 ? v6_db1->size : (size_t)vb->planes[1].length) : 0;
-        void *v6_v1 = (vb->num_planes >= 2 && !v6_db1) ? vb2_plane_vaddr(vb, 1) : NULL;
-        vcam_v6_inject_vb2_planes(vb->num_planes, v6_db0, v6_s0, v6_v0,
-                                  v6_db1, v6_s1, v6_v1);
-    }
-    if (atomic_read(&vcam_v6_mode) == VCAM_MODE_OFF)
-        vcam_inj_dqbuf_v4l2(vb);
+        if (vb && vb->num_planes > 0) {
+                struct dma_buf *v6_db0 = vb->planes[0].dbuf;
+                size_t v6_s0 = v6_db0 ? v6_db0->size : (size_t)vb->planes[0].length;
+                void *v6_v0 = v6_db0 ? NULL : vb2_plane_vaddr(vb, 0);
+                struct dma_buf *v6_db1 = (vb->num_planes >= 2) ? vb->planes[1].dbuf : NULL;
+                size_t v6_s1 = (vb->num_planes >= 2) ? (v6_db1 ? v6_db1->size : (size_t)vb->planes[1].length) : 0;
+                void *v6_v1 = (vb->num_planes >= 2 && !v6_db1) ? vb2_plane_vaddr(vb, 1) : NULL;
+                vcam_v6_inject_vb2_planes(vb->num_planes, v6_db0, v6_s0, v6_v0, v6_db1, v6_s1, v6_v1);
+        }
+        if (atomic_read(&vcam_v6_mode) == VCAM_MODE_OFF) {
+                vcam_inj_dqbuf_v4l2(vb);
+        }
 	if (pb)
 		call_void_bufop(q, fill_user_buffer, vb, pb);
 
