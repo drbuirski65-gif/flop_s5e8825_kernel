@@ -1,6 +1,9 @@
 package me.weishu.kernelsu.ui.component
 
 import android.widget.Toast
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -13,13 +16,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.itos.coui.sheet.BottomSheet
+import com.itos.coui.sheet.CouiSheetButton
+import com.itos.coui.text.CouiTextKind
 import kotlinx.coroutines.launch
 import me.weishu.kernelsu.R
-import me.weishu.kernelsu.ui.component.material.SegmentedColumn
+import me.weishu.kernelsu.data.model.UiSkin
+import me.weishu.kernelsu.ui.LocalUiSkin
+import me.weishu.kernelsu.ui.component.coui.rememberCouiTextStyle
 import me.weishu.kernelsu.ui.component.material.snapToPercent
+import me.weishu.kernelsu.ui.component.settings.SettingsColumn
 import me.weishu.kernelsu.ui.screen.wallpaper.SurfaceCallbacks
 import me.weishu.kernelsu.ui.screen.wallpaper.surfaceRows
 import me.weishu.kernelsu.wallpaper.WallpaperConfig
@@ -90,6 +101,57 @@ fun SurfaceOptionsDialog(
     )
     val rows = surfaceRows(descriptor, SurfaceStore.config(surfaceId), callbacks)
 
+    if (LocalUiSkin.current == UiSkin.COUI) {
+        val visible = remember(surfaceId) { mutableStateOf(true) }
+        val close: () -> Unit = {
+            if (!isSaving) {
+                visible.value = false
+                onDismiss()
+            }
+        }
+        BottomSheet(
+            visible = visible,
+            onDismissRequest = close,
+            titleContent = {
+                Text(
+                    text = stringResource(descriptor.titleRes),
+                    style = rememberCouiTextStyle(CouiTextKind.SheetTitle),
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            },
+            leadingButton = CouiSheetButton(
+                onClick = close,
+                label = stringResource(android.R.string.cancel),
+                enabled = !isSaving,
+            ),
+            trailingButton = CouiSheetButton(
+                onClick = close,
+                label = stringResource(android.R.string.ok),
+                enabled = !isSaving,
+            ),
+        ) {
+            if (isSaving) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                SettingsColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 12.dp, bottom = 16.dp),
+                    content = rows,
+                )
+            }
+        }
+        return
+    }
+
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
         title = { Text(stringResource(descriptor.titleRes)) },
@@ -97,7 +159,7 @@ fun SurfaceOptionsDialog(
             if (isSaving) {
                 CircularProgressIndicator()
             } else {
-                SegmentedColumn(
+                SettingsColumn(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     content = rows,
                 )

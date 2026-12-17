@@ -548,7 +548,7 @@ static ssize_t vcam_status_show(struct kobject *kobj, struct kobj_attribute *att
         strscpy(fc_str, "NONE", sizeof(fc_str));
     }
     return scnprintf(buf, PAGE_SIZE,
-        "version=%u (v6.1-pyramid)\nactive_mode=%d\nactive_slot=%d\n"
+        "version=%u (v6.2-isp0-p2)\nactive_mode=%d\nactive_slot=%d\n"
         "sensor_blend=%d\nkeep_rows=%d/%d\nres=%dx%d\n"
         "matched_pyramid=%dx%d (level=%d)\nisp_stride=%d\n"
         "isp_fourcc=%s (0x%08x)\nisp_buf_bytes=%d\nisp_has_kvaddr=%d\n"

@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import me.weishu.kernelsu.ui.component.coui.rememberCouiTextStyle
 import me.weishu.kernelsu.ui.theme.ContinuousCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -39,11 +40,30 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import com.itos.coui.button.Button as CouiButton
+import com.itos.coui.button.CouiButtonStyle
+import com.itos.coui.dialog.CouiDialogAction
+import com.itos.coui.dialog.CouiDialogDefaults
+import com.itos.coui.dialog.Dialog as CouiDialog
+import com.itos.coui.menu.rememberCouiWindowBackdrop
+import com.itos.coui.sheet.BottomSheet
+import com.itos.coui.sheet.CouiSheetButton
+import com.itos.coui.text.CouiTextKind
+import com.itos.coui.textfield.UnderlinedTextField
+import com.itos.coui.theme.CouiTheme
+import com.itos.coui.segmentbutton.SegmentedControl
+import me.weishu.kernelsu.data.model.UiSkin
+import me.weishu.kernelsu.ui.LocalUiSkin
+import me.weishu.kernelsu.ui.component.coui.SegmentedCheckboxItem
+import me.weishu.kernelsu.ui.component.coui.SegmentedColumn
+import me.weishu.kernelsu.ui.screen.themestore.ThemePreviewImageCoui
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -54,8 +74,6 @@ import kotlinx.coroutines.launch
 import android.app.Activity
 import android.os.Build
 import me.weishu.kernelsu.R
-import me.weishu.kernelsu.data.security.SecurityTarget
-import me.weishu.kernelsu.ui.component.security.LocalAppAuthenticator
 import me.weishu.kernelsu.ui.themepreview.ThemePreviewActivity
 import me.weishu.kernelsu.wallpaper.PreparedTheme
 import me.weishu.kernelsu.wallpaper.ThemeImportService
@@ -68,7 +86,6 @@ import me.weishu.kernelsu.wallpaper.ThemeSelection
 fun rememberThemeImportRequest(onResult: (Result<Unit>) -> Unit): (Uri) -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val authenticator = LocalAppAuthenticator.current
     var pending by remember { mutableStateOf<PreparedTheme?>(null) }
     var busy by remember { mutableStateOf(false) }
     var disposed by remember { mutableStateOf(false) }
@@ -78,34 +95,65 @@ fun rememberThemeImportRequest(onResult: (Result<Unit>) -> Unit): (Uri) -> Unit 
             if (!busy) pending?.close()
         }
     }
-    pending?.let { theme ->
-        ThemeImportDialog(
-            theme = theme,
+    val isCoui = LocalUiSkin.current == UiSkin.COUI
+    val sheetVisible = remember { mutableStateOf(false) }
+    var sheetTheme by remember { mutableStateOf<PreparedTheme?>(null) }
+    LaunchedEffect(pending) {
+        if (pending != null) {
+            sheetTheme = pending
+            sheetVisible.value = true
+        } else {
+            sheetVisible.value = false
+        }
+    }
+    val dismiss = {
+        if (!busy) {
+            pending?.close()
+            pending = null
+        }
+    }
+    val apply: (PreparedTheme, ThemeSelection) -> Unit = { theme, selection ->
+        if (!busy) scope.launch {
+            busy = true
+            try {
+                val result = ThemeImportService.apply(context.applicationContext, theme, selection)
+                onResult(result)
+                if (result.isSuccess && Build.VERSION.SDK_INT < 33) (context as? Activity)?.recreate()
+            } finally {
+                pending = null
+                theme.close()
+                busy = false
+            }
+        }
+    }
+    if (isCoui) {
+        ThemeImportSheetCoui(
+            visible = sheetVisible,
+            theme = pending ?: sheetTheme,
             busy = busy,
-            onDismiss = { if (!busy) { pending = null; theme.close() } },
-            onPreview = { selection -> ThemePreviewActivity.start(context, theme.directory, selection) },
-            onApply = { selection ->
-                if (!busy) scope.launch {
-                    busy = true
-                    try {
-                        if (!authenticator.require(SecurityTarget.THEME_IMPORT)) return@launch
-                        val result = ThemeImportService.apply(context.applicationContext, theme, selection)
-                        onResult(result)
-                        if (result.isSuccess && Build.VERSION.SDK_INT < 33) (context as? Activity)?.recreate()
-                    } finally {
-                        pending = null
-                        theme.close()
-                        busy = false
-                    }
-                }
+            onDismiss = dismiss,
+            onPreview = { theme, selection ->
+                ThemePreviewActivity.start(context, theme.directory, selection)
             },
+            onApply = apply,
         )
+    } else {
+        pending?.let { theme ->
+            ThemeImportDialog(
+                theme = theme,
+                busy = busy,
+                onDismiss = dismiss,
+                onPreview = { selection ->
+                    ThemePreviewActivity.start(context, theme.directory, selection)
+                },
+                onApply = { selection -> apply(theme, selection) },
+            )
+        }
     }
     return { uri ->
         if (!busy) scope.launch {
             busy = true
             try {
-                if (!authenticator.require(SecurityTarget.THEME_IMPORT)) return@launch
                 ThemeImportService.prepare(context.applicationContext, uri).onSuccess {
                     pending?.close()
                     pending = it
@@ -285,6 +333,15 @@ private fun ThemeMetadataRow(label: String, value: String) {
 @Composable
 fun ThemeMetadataEditor(initial: ThemeMetadata, onDismiss: () -> Unit, onExport: (ThemeMetadata) -> Unit) {
     var metadata by remember(initial) { mutableStateOf(initial) }
+    if (LocalUiSkin.current == UiSkin.COUI) {
+        ThemeMetadataEditorCoui(
+            metadata = metadata,
+            onChange = { metadata = it },
+            onDismiss = onDismiss,
+            onExport = { onExport(metadata) },
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.wallpaper_export)) },
@@ -305,6 +362,89 @@ fun ThemeMetadataEditor(initial: ThemeMetadata, onDismiss: () -> Unit, onExport:
             Text(stringResource(R.string.wallpaper_export))
         } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.theme_store_cancel)) } },
+    )
+}
+
+@Composable
+private fun ThemeMetadataEditorCoui(
+    metadata: ThemeMetadata,
+    onChange: (ThemeMetadata) -> Unit,
+    onDismiss: () -> Unit,
+    onExport: () -> Unit,
+) {
+    val backdrop = rememberCouiWindowBackdrop()
+    CouiDialog(
+        visible = true,
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.wallpaper_export),
+        confirmAction = CouiDialogAction(
+            text = stringResource(R.string.wallpaper_export),
+            onClick = onExport,
+            enabled = metadata.name.isNotBlank(),
+        ),
+        dismissAction = CouiDialogAction(stringResource(R.string.theme_store_cancel), onDismiss),
+        backdrop = backdrop,
+        material = if (backdrop != null && CouiDialogDefaults.isMaterialSupported()) {
+            CouiDialogDefaults.material(CouiTheme.isDark)
+        } else {
+            null
+        },
+    ) {
+        Column(
+            Modifier
+                .padding(horizontal = CouiDialogDefaults.contentPadding)
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ThemeMetadataField(stringResource(R.string.fpt_name), metadata.name) {
+                onChange(metadata.copy(name = it))
+            }
+            ThemeDeviceTypeSelectorCoui(metadata.type) { onChange(metadata.copy(type = it)) }
+            ThemeMetadataField(stringResource(R.string.fpt_version), metadata.version) {
+                onChange(metadata.copy(version = it))
+            }
+            ThemeMetadataField(stringResource(R.string.fpt_author), metadata.author) {
+                onChange(metadata.copy(author = it))
+            }
+            ThemeMetadataField(stringResource(R.string.fpt_description), metadata.description, maxLines = 4) {
+                onChange(metadata.copy(description = it))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeMetadataField(
+    title: String,
+    value: String,
+    maxLines: Int = 1,
+    onChange: (String) -> Unit,
+) {
+    UnderlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        modifier = Modifier.fillMaxWidth(),
+        title = title,
+        clearable = false,
+        minLines = 1,
+        maxLines = maxLines,
+    )
+}
+
+@Composable
+private fun ThemeDeviceTypeSelectorCoui(type: String, onSelect: (String) -> Unit) {
+    val types = listOf(
+        "phone" to R.string.theme_type_phone,
+        "tablet" to R.string.theme_type_tablet,
+    )
+    val selected = types.indexOfFirst { it.first == type }.coerceAtLeast(0)
+    SegmentedControl(
+        modifier = Modifier.fillMaxWidth(),
+        labels = types.map { stringResource(it.second) },
+        selectedIndex = selected,
+        onSelected = { onSelect(types[it].first) },
+        dark = CouiTheme.isDark,
     )
 }
 
@@ -339,6 +479,130 @@ private fun ThemeDeviceTypeSelector(type: String, onSelect: (String) -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ThemeImportSheetCoui(
+    visible: MutableState<Boolean>,
+    theme: PreparedTheme?,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onPreview: (PreparedTheme, ThemeSelection) -> Unit,
+    onApply: (PreparedTheme, ThemeSelection) -> Unit,
+) {
+    var selected by remember(theme) { mutableStateOf(theme?.available ?: emptySet<ThemePart>()) }
+    val available = theme?.available.orEmpty()
+    BottomSheet(
+        visible = visible,
+        onDismissRequest = onDismiss,
+        titleContent = {
+            Text(
+                text = stringResource(R.string.fpt_import_title),
+                style = rememberCouiTextStyle(CouiTextKind.SheetTitle),
+            )
+        },
+        leadingButton = CouiSheetButton(
+            onClick = onDismiss,
+            label = stringResource(R.string.theme_store_cancel),
+            enabled = !busy,
+        ),
+        trailingButton = CouiSheetButton(
+            onClick = { theme?.let { onApply(it, ThemeSelection(selected)) } },
+            label = stringResource(R.string.theme_store_apply),
+            enabled = !busy && theme != null && selected.isNotEmpty(),
+        ),
+    ) {
+        val item = theme ?: return@BottomSheet
+        val metadata = item.metadata
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = 12.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item.previewFile?.let {
+                ThemePreviewImageCoui(model = it, contentDescription = metadata.name)
+            }
+            if (metadata.name.isNotBlank()) {
+                Text(
+                    text = metadata.name,
+                    style = rememberCouiTextStyle(CouiTextKind.ItemTitle),
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (metadata.type == "phone" || metadata.type == "tablet") {
+                    Icon(
+                        imageVector = if (metadata.type == "tablet") Icons.Default.TabletAndroid
+                        else Icons.Default.PhoneAndroid,
+                        contentDescription = null,
+                        tint = CouiTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(
+                            if (metadata.type == "tablet") R.string.theme_type_tablet
+                            else R.string.theme_type_phone,
+                        ),
+                        color = CouiTheme.colorScheme.onSurfaceVariant,
+                        style = rememberCouiTextStyle(CouiTextKind.ItemSummary),
+                    )
+                }
+                if (metadata.version.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.theme_store_version, metadata.version),
+                        color = CouiTheme.colorScheme.onSurfaceVariant,
+                        style = rememberCouiTextStyle(CouiTextKind.ItemSummary),
+                    )
+                }
+            }
+            if (metadata.author.isNotBlank()) {
+                Text(
+                    text = "${stringResource(R.string.fpt_author)}: ${metadata.author}",
+                    style = rememberCouiTextStyle(CouiTextKind.ItemSummary),
+                )
+            }
+            if (metadata.description.isNotBlank()) {
+                Text(
+                    text = metadata.description,
+                    color = CouiTheme.colorScheme.onSurfaceVariant,
+                    style = rememberCouiTextStyle(CouiTextKind.ItemSummary),
+                )
+            }
+            Text(
+                text = stringResource(R.string.fpt_resources, item.resourceCount),
+                color = CouiTheme.colorScheme.onSurfaceVariant,
+                style = rememberCouiTextStyle(CouiTextKind.ItemSummary),
+            )
+            if (available.isNotEmpty()) {
+                SegmentedColumn(title = stringResource(R.string.fpt_parts)) {
+                    ThemePartOrder.filter { it in available }.forEach { part ->
+                        item(key = part.name) {
+                            SegmentedCheckboxItem(
+                                title = stringResource(part.labelRes),
+                                summary = part.noteRes?.let { stringResource(it) },
+                                checked = part in selected,
+                                enabled = !busy,
+                                onCheckedChange = { checked ->
+                                    selected = if (checked) selected + part else selected - part
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            CouiButton(
+                text = stringResource(R.string.theme_preview_action),
+                onClick = { onPreview(item, ThemeSelection(selected)) },
+                enabled = !busy,
+                style = CouiButtonStyle.Secondary,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

@@ -72,7 +72,6 @@ void on_boot_completed(void)
 {
     ksu_boot_completed = true;
     pr_info("on_boot_completed!\n");
-    /* Full scan, a prune alone leaves the manager uncrowned. */
-    track_throne(false);
+    track_throne(true);
     ksu_selinux_hide_drop_backup_if_unused();
 }

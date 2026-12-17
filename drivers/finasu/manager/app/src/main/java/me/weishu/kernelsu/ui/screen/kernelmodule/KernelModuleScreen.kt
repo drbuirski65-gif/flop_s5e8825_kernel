@@ -84,10 +84,13 @@ import kotlinx.coroutines.launch
 import me.weishu.kernelsu.R
 import me.weishu.kernelsu.data.model.KernelModule
 import me.weishu.kernelsu.data.model.LayoutVariant
+import me.weishu.kernelsu.data.model.UiSkin
 import me.weishu.kernelsu.data.model.LoadState
 import me.weishu.kernelsu.modulebanner.LkmBannerSlot
 import me.weishu.kernelsu.modulebanner.ModuleCardConfig
 import me.weishu.kernelsu.ui.LocalLayoutVariant
+import me.weishu.kernelsu.ui.LocalUiSkin
+import me.weishu.kernelsu.ui.component.EmptyState
 import me.weishu.kernelsu.ui.component.card.CardBannerDialog
 import me.weishu.kernelsu.ui.component.card.CardSubject
 import me.weishu.kernelsu.ui.component.card.FolkCardFrame
@@ -122,10 +125,6 @@ fun KernelModuleScreen() {
     val navigator = LocalNavigator.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val pullState = rememberPullToRefreshState()
-    val m3eLayout = LocalLayoutVariant.current == LayoutVariant.M3E
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
-    val searchScrollBehavior = rememberSearchAppBarScrollBehavior(scrollBehavior)
     val installingMessage = stringResource(R.string.kernel_modules_installing)
     var bannerDialogModule by remember { mutableStateOf<KernelModule?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -148,6 +147,64 @@ fun KernelModuleScreen() {
         actions.onNoticeShown()
     }
 
+    val onImport: () -> Unit = {
+        if (state.isInstalling) {
+            scope.launch { snackbar.showSnackbar(installingMessage) }
+        } else {
+            picker.launch("*/*")
+        }
+    }
+    val onLongPress: (KernelModule) -> Unit = { bannerDialogModule = it }
+
+    if (LocalUiSkin.current == UiSkin.COUI) {
+        KernelModuleScreenCoui(
+            state = state,
+            actions = actions,
+            snackbar = snackbar,
+            onBack = { navigator.pop() },
+            onImport = onImport,
+            onLongPress = onLongPress,
+        )
+    } else {
+        KernelModuleScreenMaterial(
+            state = state,
+            actions = actions,
+            snackbar = snackbar,
+            onBack = { navigator.pop() },
+            onImport = onImport,
+            onLongPress = onLongPress,
+        )
+    }
+
+    bannerDialogModule?.let { module ->
+        CardBannerDialog(
+            subject = CardSubject(
+                id = module.id,
+                name = module.name,
+                version = module.version,
+                author = module.author,
+                description = module.description,
+            ),
+            slot = LkmBannerSlot,
+            onDismiss = { bannerDialogModule = null },
+        )
+    }
+}
+
+@Composable
+private fun KernelModuleScreenMaterial(
+    state: KernelModuleUiState,
+    actions: KernelModuleActions,
+    snackbar: SnackbarHostState,
+    onBack: () -> Unit,
+    onImport: () -> Unit,
+    onLongPress: (KernelModule) -> Unit,
+) {
+    val pullState = rememberPullToRefreshState()
+    val m3eLayout = LocalLayoutVariant.current == LayoutVariant.M3E
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
+    val searchScrollBehavior = rememberSearchAppBarScrollBehavior(scrollBehavior)
+
     val listContent: @Composable (PaddingValues) -> Unit = { padding ->
         KernelModuleList(
             state = state,
@@ -162,7 +219,7 @@ fun KernelModuleScreen() {
                         Modifier
                     }
                 ),
-            onLongPress = { bannerDialogModule = it },
+            onLongPress = onLongPress,
         )
     }
 
@@ -181,7 +238,7 @@ fun KernelModuleScreen() {
                 snackbarHostState = snackbar,
                 navigationIcon = {
                     TopBarBackButton(
-                        onClick = { navigator.pop() },
+                        onClick = onBack,
                         horizontalPadding = 0.dp,
                     )
                 },
@@ -210,17 +267,7 @@ fun KernelModuleScreen() {
         floatingActionButton = {
             if (state.rootAvailable) {
                 FolkSmallExtendedFloatingActionButton(
-                    onClick = {
-                        if (state.isInstalling) {
-                            scope.launch {
-                                snackbar.showSnackbar(
-                                    installingMessage
-                                )
-                            }
-                        } else {
-                            picker.launch("*/*")
-                        }
-                    },
+                    onClick = onImport,
                     icon = { Icon(Icons.Filled.Add, null) },
                     text = {
                         Text(
@@ -257,19 +304,6 @@ fun KernelModuleScreen() {
         }
     }
 
-    bannerDialogModule?.let { module ->
-        CardBannerDialog(
-            subject = CardSubject(
-                id = module.id,
-                name = module.name,
-                version = module.version,
-                author = module.author,
-                description = module.description,
-            ),
-            slot = LkmBannerSlot,
-            onDismiss = { bannerDialogModule = null },
-        )
-    }
     state.detailModule?.let { module ->
         KernelModuleDetailsSheet(
             module = module,
@@ -347,30 +381,33 @@ private fun KernelModuleList(
     onLongPress: (KernelModule) -> Unit,
 ) {
     when {
-        !state.rootAvailable -> MessageState(
-            modifier,
-            stringResource(R.string.kernel_modules_root_required),
-            stringResource(R.string.kernel_modules_root_required_summary),
+        !state.rootAvailable -> EmptyState(
+            icon = Icons.Outlined.Memory,
+            title = stringResource(R.string.kernel_modules_root_required),
+            modifier = modifier,
+            summary = stringResource(R.string.kernel_modules_root_required_summary),
         )
-        state.loadError != null -> MessageState(
-            modifier,
-            stringResource(R.string.kernel_modules_read_error),
-            state.loadError,
+        state.loadError != null -> EmptyState(
+            icon = Icons.Outlined.Memory,
+            title = stringResource(R.string.kernel_modules_read_error),
+            modifier = modifier,
+            summary = state.loadError,
         )
-        !state.hasLoaded -> MessageState(
-            modifier,
-            stringResource(R.string.kernel_modules_loading),
-            null,
+        !state.hasLoaded -> EmptyState(
+            icon = Icons.Outlined.Memory,
+            title = stringResource(R.string.kernel_modules_loading),
+            modifier = modifier,
         )
-        state.modules.isEmpty() -> MessageState(
-            modifier,
-            stringResource(R.string.kernel_modules_empty),
-            stringResource(R.string.kernel_modules_empty_summary),
+        state.modules.isEmpty() -> EmptyState(
+            icon = Icons.Outlined.Memory,
+            title = stringResource(R.string.kernel_modules_empty),
+            modifier = modifier,
+            summary = stringResource(R.string.kernel_modules_empty_summary),
         )
-        state.visibleModules.isEmpty() -> MessageState(
-            modifier,
-            stringResource(R.string.kernel_modules_no_results),
-            null,
+        state.visibleModules.isEmpty() -> EmptyState(
+            icon = Icons.Outlined.Memory,
+            title = stringResource(R.string.kernel_modules_no_results),
+            modifier = modifier,
         )
         else -> {
             val modules = state.visibleModules
@@ -449,30 +486,6 @@ private fun SafeModeNotice() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-    }
-}
-
-@Composable
-private fun MessageState(modifier: Modifier, title: String, summary: String?) {
-    Box(modifier.padding(32.dp), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                Icons.Outlined.Memory,
-                contentDescription = null,
-                modifier = Modifier.size(40.dp),
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            summary?.let {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
     }
 }
 
@@ -770,7 +783,7 @@ private fun KernelModuleCard(
 }
 
 @Composable
-private fun stateLabel(module: KernelModule): String = when (module.loaded) {
+internal fun stateLabel(module: KernelModule): String = when (module.loaded) {
     LoadState.LOADED -> stringResource(R.string.kernel_modules_state_loaded)
     LoadState.NOT_LOADED -> stringResource(R.string.kernel_modules_state_not_loaded)
     LoadState.UNKNOWN -> stringResource(
@@ -923,7 +936,7 @@ private fun KernelModuleParamsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                stringResource(R.string.kernel_modules_params_title, module.name),
+                stringResource(R.string.kernel_modules_params_title),
                 style = MaterialTheme.typography.titleLarge,
             )
             Text(
@@ -988,7 +1001,7 @@ private fun KernelModuleLogSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                stringResource(R.string.kernel_modules_log_title, module.name),
+                stringResource(R.string.kernel_modules_log_title),
                 style = MaterialTheme.typography.titleLarge,
             )
             Column(

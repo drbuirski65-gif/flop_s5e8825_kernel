@@ -1,3 +1,5 @@
+KSU_TAG_NAME_OVERRIDE := 2.0.6
+KSU_COMMIT_SHA_OVERRIDE := 2021267c
 kernelsu-objs := core/init.o
 
 ifeq ($(CONFIG_KSU),y)
@@ -48,6 +50,7 @@ endif
 kernelsu-objs += policy/allowlist.o
 kernelsu-objs += policy/app_profile.o
 kernelsu-objs += policy/feature.o
+kernelsu-objs += policy/uid_policy.o
 
 kernelsu-objs += runtime/boot_event.o
 kernelsu-objs += runtime/ksud_integration.o
@@ -227,33 +230,23 @@ $(warning -- KernelSU: Git not detected, make sure git is installed in your PATH
 endif
 
 
-# FinaSU is vendored.
-KSU_VERSION_OVERRIDE := 33241
-KSU_TAG_NAME_OVERRIDE := v1.8.1
-KSU_COMMIT_SHA_OVERRIDE := 652b7bc0849deb2ac49d84a208823cae72f338d3
-KSU_BRANCH_NAME_OVERRIDE := detached
-
 # Calculate version if git version is available
 ifdef KSU_GIT_VERSION_VALID
 # ksu_version: major * 10000 + git version + 200 for historical reasons
-KSU_VERSION_FALLBACK := $(shell expr 30000 + $(KSU_GIT_VERSION))
+$(eval KSU_VERSION=$(shell expr 30000 + $(KSU_GIT_VERSION)))
+$(info -- KernelSU version: $(KSU_VERSION))
+ccflags-y += -DKSU_VERSION=$(KSU_VERSION)
 KSU_VERSION_TAG := $(shell cd $(GIT_ROOT) && $(GIT) describe --tags --abbrev=0 2>/dev/null | sed 's/^v//')
 KSU_VERSION_SHA := $(shell cd $(GIT_ROOT) && $(GIT) rev-parse --short=8 HEAD 2>/dev/null)
 KSU_VERSION_BRANCH := $(shell cd $(GIT_ROOT) && $(GIT) rev-parse --abbrev-ref HEAD 2>/dev/null)
+KSU_VERSION_FULL := v$(if $(KSU_VERSION_TAG),$(KSU_VERSION_TAG),unknown)-$(KSU_VERSION_SHA)@$(KSU_VERSION_BRANCH)
 else
 # If there is no .git directory, use default version
 $(warning "KSU_GIT_VERSION not defined! It is better to make KernelSU a git repository!")
-KSU_VERSION_FALLBACK := 16
+ccflags-y += -DKSU_VERSION=16
+KSU_VERSION_FULL := v0.0.0-00000000@unknown
 endif
 
-KSU_VERSION := $(if $(strip $(KSU_VERSION_OVERRIDE)),$(KSU_VERSION_OVERRIDE),$(KSU_VERSION_FALLBACK))
-KSU_TAG_NAME := $(if $(strip $(KSU_TAG_NAME_OVERRIDE)),$(patsubst v%,%,$(KSU_TAG_NAME_OVERRIDE)),$(if $(strip $(KSU_VERSION_TAG)),$(KSU_VERSION_TAG),unknown))
-KSU_COMMIT_SHA := $(if $(strip $(KSU_COMMIT_SHA_OVERRIDE)),$(shell echo $(KSU_COMMIT_SHA_OVERRIDE) | cut -c1-8),$(if $(strip $(KSU_VERSION_SHA)),$(KSU_VERSION_SHA),00000000))
-KSU_BRANCH_NAME := $(if $(strip $(KSU_BRANCH_NAME_OVERRIDE)),$(KSU_BRANCH_NAME_OVERRIDE),$(if $(strip $(KSU_VERSION_BRANCH)),$(KSU_VERSION_BRANCH),unknown))
-KSU_VERSION_FULL := v$(KSU_TAG_NAME)-$(KSU_COMMIT_SHA)@$(KSU_BRANCH_NAME)
-
-$(info -- KernelSU version: $(KSU_VERSION))
-ccflags-y += -DKSU_VERSION=$(KSU_VERSION)
 $(info -- KernelSU version full: $(KSU_VERSION_FULL))
 ccflags-y += -DKSU_VERSION_FULL=\"$(KSU_VERSION_FULL)\"
 
@@ -297,8 +290,7 @@ $(info -- KernelSU Manager signature size2: $(KSU_EXPECTED_SIZE2))
 $(info -- KernelSU Manager signature hash2: $(KSU_EXPECTED_HASH2))
 endif
 
-# Trusted FinaSU manager slot: slot2 when the build supplies one, else the
-# FinaSU release certificate (sha256 of the first v2 signer certificate).
+# Trusted FinaSU manager slot: prefer slot2 when present, else slot1.
 ifndef FINASU_TRUSTED_SIZE
 ifdef KSU_EXPECTED_SIZE2
 FINASU_TRUSTED_SIZE := $(KSU_EXPECTED_SIZE2)
@@ -306,8 +298,8 @@ FINASU_TRUSTED_HASH := $(KSU_EXPECTED_HASH2)
 endif
 endif
 ifndef FINASU_TRUSTED_SIZE
-FINASU_TRUSTED_SIZE := 0x2cc
-FINASU_TRUSTED_HASH := 2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458
+FINASU_TRUSTED_SIZE := $(KSU_EXPECTED_SIZE)
+FINASU_TRUSTED_HASH := $(KSU_EXPECTED_HASH)
 endif
 ccflags-y += -DFINASU_TRUSTED_SIZE=$(FINASU_TRUSTED_SIZE)
 ccflags-y += -DFINASU_TRUSTED_HASH=\"$(FINASU_TRUSTED_HASH)\"

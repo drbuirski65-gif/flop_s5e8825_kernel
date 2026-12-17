@@ -9,11 +9,13 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import me.weishu.kernelsu.R
 import me.weishu.kernelsu.data.boot.KernelFacts
+import me.weishu.kernelsu.data.model.AppInfo
 import me.weishu.kernelsu.data.susfs.SusfsInputs
 import me.weishu.kernelsu.data.susfs.SusfsStatus
 import me.weishu.kernelsu.ui.component.material.*
@@ -225,7 +227,7 @@ internal fun SusfsCmdlineSection(
     }
 }
 
-private fun ruleTitle(kind: String) = when (kind) {
+internal fun ruleTitle(kind: String) = when (kind) {
     "path" -> R.string.susfs_path_rules
     "map" -> R.string.susfs_map_rules
     "kstat" -> R.string.susfs_kstat_rules
@@ -239,6 +241,7 @@ internal fun SusfsRuleSection(kind: String, config: JSONObject?, status: SusfsSt
     var deleting by remember { mutableStateOf<String?>(null) }
     var editingStatic by remember { mutableStateOf(false) }
     var batchAdding by remember { mutableStateOf(false) }
+    var addingApp by remember { mutableStateOf(false) }
     val supported = when (kind) {
         "path" -> status.capabilities.path
         "map" -> status.capabilities.map
@@ -263,6 +266,11 @@ internal fun SusfsRuleSection(kind: String, config: JSONObject?, status: SusfsSt
             headlineContent = { Text(stringResource(R.string.susfs_add_rule)) },
             supportingContent = { Text(susfsDisabledReason(status, supported, writable) ?: stringResource(hint)) },
             leadingContent = { Icon(Icons.Rounded.Add, null) }) }
+        if (kind == "path") item { SegmentedListItem(enabled = writable && supported, onClick = { addingApp = true },
+            headlineContent = { Text(stringResource(R.string.susfs_app_path_add)) },
+            supportingContent = { Text(susfsDisabledReason(status, supported, writable)
+                ?: stringResource(R.string.susfs_app_path_hint)) },
+            leadingContent = { Icon(Icons.Rounded.Apps, null) }) }
         if (kind != "kstat") item { SegmentedListItem(enabled = writable && supported, onClick = { batchAdding = true },
             headlineContent = { Text(stringResource(R.string.susfs_batch_add)) },
             supportingContent = { Text(susfsDisabledReason(status, supported, writable) ?: stringResource(
@@ -307,6 +315,10 @@ internal fun SusfsRuleSection(kind: String, config: JSONObject?, status: SusfsSt
         writable && supported, { batchAdding = false }) { additions ->
         vm.change { SusfsInputs.addRules(it, additions) }
         batchAdding = false
+    }
+    if (addingApp) SusfsAppPathDialog(config, writable && supported, { addingApp = false }) { additions ->
+        vm.change { SusfsInputs.addRules(it, additions) }
+        addingApp = false
     }
     deleting?.let { text -> SusfsDeleteDialog(JSONObject(text).getString("path"), writable, { deleting = null }) {
         vm.change { SusfsInputs.replaceRule(it, text, null) }; deleting = null
@@ -355,6 +367,101 @@ private fun SusfsBatchRuleDialog(kind: String, schemes: List<Int>, writable: Boo
 }
 
 @Composable
+private fun SusfsAppPathDialog(
+    config: JSONObject?,
+    writable: Boolean,
+    dismiss: () -> Unit,
+    save: (List<JSONObject>) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var apps by remember { mutableStateOf<List<AppInfo>?>(null) }
+    var error by remember { mutableStateOf(false) }
+    val existing = remember(config?.toString()) { config?.let(SusfsInputs::appPathPackages).orEmpty() }
+    val remaining = remember(config?.toString()) { config?.let(SusfsInputs::remainingRules) ?: 0 }
+    val additions = remember(selected) { selected.flatMap { SusfsInputs.appPathRules(it) } }
+    LaunchedEffect(Unit) {
+        try {
+            apps = susfsAppPathApps(existing)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            error = true
+        }
+    }
+    val toggle: (String) -> Unit = { packageName ->
+        selected = if (packageName in selected) selected - packageName else selected + packageName
+    }
+    ModalBottomSheet(
+        onDismissRequest = dismiss,
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        ),
+    ) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.susfs_app_path_add),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    Text(
+                        text = stringResource(R.string.susfs_app_path_selected, selected.size),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                FolkIconButton(onClick = dismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = null)
+                }
+            }
+            SegmentedColumn(Modifier.padding(horizontal = 16.dp)) {
+                item {
+                    PrioritySearchField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = stringResource(R.string.susfs_priority_search),
+                    )
+                }
+            }
+            Text(
+                text = stringResource(R.string.susfs_app_path_scope),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+            )
+            PriorityAppPickerContent(
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
+                apps = apps,
+                error = error,
+                selected = selected,
+                saved = emptySet(),
+                query = query,
+                showSystemApps = false,
+                editable = writable,
+                onToggle = toggle,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FolkTextButton(onClick = dismiss) { Text(stringResource(R.string.susfs_cancel)) }
+                Spacer(Modifier.width(8.dp))
+                FolkFilledTonalButton(
+                    enabled = writable && additions.isNotEmpty() && additions.size <= remaining,
+                    onClick = { save(additions) },
+                ) { Text(stringResource(R.string.susfs_save)) }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SusfsStaticKstatDialog(original: String?, status: SusfsStatus, writable: Boolean,
     dismiss: () -> Unit, save: (JSONObject) -> Unit) {
     val rule = remember(original) { original?.let(::JSONObject) }
@@ -392,7 +499,7 @@ private fun SusfsStaticKstatDialog(original: String?, status: SusfsStatus, writa
 }
 
 @Composable
-private fun staticKstatFieldLabel(field: String): String = stringResource(when (field) {
+internal fun staticKstatFieldLabel(field: String): String = stringResource(when (field) {
     "ino" -> R.string.susfs_static_ino
     "dev" -> R.string.susfs_static_dev
     "nlink" -> R.string.susfs_static_nlink
@@ -408,7 +515,7 @@ private fun staticKstatFieldLabel(field: String): String = stringResource(when (
 })
 
 @Composable
-private fun susfsUidLabel(uid: Int): String = stringResource(when (uid) {
+internal fun susfsUidLabel(uid: Int): String = stringResource(when (uid) {
     0 -> R.string.susfs_uid_non_app; 1 -> R.string.susfs_uid_root; 2 -> R.string.susfs_uid_non_su
     3 -> R.string.susfs_uid_unmounted_app; 4 -> R.string.susfs_uid_unmounted
     else -> R.string.susfs_uid_unsupported

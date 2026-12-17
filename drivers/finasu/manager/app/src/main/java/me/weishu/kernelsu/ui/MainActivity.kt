@@ -89,8 +89,11 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.NavigationEventTransitionState.InProgress
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
+import com.itos.coui.backdrop.couiBackdrop
+import com.itos.coui.backdrop.rememberCouiBackdrop
 import io.github.fletchmckee.liquid.LiquidState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -98,10 +101,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import me.weishu.kernelsu.Natives
 import me.weishu.kernelsu.R
+import me.weishu.kernelsu.data.model.UiSkin
+import me.weishu.kernelsu.ui.LocalUiSkin
 import me.weishu.kernelsu.ksuApp
-import me.weishu.kernelsu.ui.component.security.AuthenticationHost
-import me.weishu.kernelsu.ui.component.security.AppLockGate
-import me.weishu.kernelsu.ui.component.security.LocalAppUnlocked
+import me.weishu.kernelsu.ui.component.FolkScaffold
 import me.weishu.kernelsu.ui.component.security.LocalAppAuthenticator
 import me.weishu.kernelsu.ui.component.security.rememberAuthenticationSession
 import me.weishu.kernelsu.ui.component.bottombar.BottomBar
@@ -113,6 +116,7 @@ import me.weishu.kernelsu.ui.component.bottombar.LocalFloatingBarReservedHeight
 import me.weishu.kernelsu.ui.component.bottombar.LocalFloatingBarVisible
 import me.weishu.kernelsu.ui.component.bottombar.LocalIsFloatingNavMode
 import me.weishu.kernelsu.ui.component.bottombar.MainPagerState
+import me.weishu.kernelsu.ui.component.bottombar.coui.CouiFloatingBarReservedHeight
 import me.weishu.kernelsu.ui.component.bottombar.NavBarVisibilityConfig
 import me.weishu.kernelsu.ui.component.bottombar.NavMode
 import me.weishu.kernelsu.ui.component.bottombar.NavModeConfig
@@ -126,6 +130,7 @@ import me.weishu.kernelsu.ui.component.bottombar.rememberMainPagerState
 import me.weishu.kernelsu.ui.component.bottombar.rememberNavBarGlassLiquidState
 import me.weishu.kernelsu.ui.component.bottombar.useNavigationRail
 import me.weishu.kernelsu.ui.component.onboarding.FirstRunGuide
+import me.weishu.kernelsu.ui.component.onboarding.SkinPickerPage
 import me.weishu.kernelsu.ui.navigation3.EXTRA_INCOMING_URIS
 import me.weishu.kernelsu.ui.navigation3.IntentDispatcher
 import me.weishu.kernelsu.ui.navigation3.LocalNavOriginState
@@ -163,7 +168,6 @@ import me.weishu.kernelsu.ui.screen.sulog.SulogScreen
 import me.weishu.kernelsu.ui.screen.superuser.SuperUserPager
 import me.weishu.kernelsu.ui.screen.template.AppProfileTemplateScreen
 import me.weishu.kernelsu.ui.screen.templateeditor.TemplateEditorScreen
-import me.weishu.kernelsu.ui.screen.font.FontScreen
 import me.weishu.kernelsu.ui.screen.themestore.MyThemesScreen
 import me.weishu.kernelsu.ui.screen.themestore.ThemeStoreScreen
 import me.weishu.kernelsu.ui.screen.wallpaper.WallpaperGalleryScreen
@@ -186,9 +190,10 @@ import me.weishu.kernelsu.ui.viewmodel.MainPagerConfig
 import me.weishu.kernelsu.ui.viewmodel.ModuleViewModel
 import me.weishu.kernelsu.ui.viewmodel.PluginViewModel
 import me.weishu.kernelsu.ui.viewmodel.SuperUserViewModel
+import me.weishu.kernelsu.wallpaper.LocalCouiWallpaperBackdrop
 import me.weishu.kernelsu.wallpaper.LocalFolkWallpaperTokens
 import me.weishu.kernelsu.wallpaper.LocalWallpaperPage
-import me.weishu.kernelsu.wallpaper.WallpaperBackgroundLayer
+import me.weishu.kernelsu.wallpaper.WithWallpaperBackground
 import me.weishu.kernelsu.ui.theme.FontConfig
 import me.weishu.kernelsu.wallpaper.WallpaperConfig
 
@@ -257,7 +262,6 @@ open class MainActivity : FragmentActivity() {
         setContent {
             val viewModel = viewModel<MainActivityViewModel>()
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-            val selectedMainPage by viewModel.selectedMainPage.collectAsStateWithLifecycle()
             val appSettings = uiState.appSettings
             val darkMode = appSettings.colorMode.isDark || (appSettings.colorMode.isSystem && isSystemInDarkTheme())
             androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -265,8 +269,6 @@ open class MainActivity : FragmentActivity() {
                     me.weishu.kernelsu.data.sui.SuiPermissionHost.register(this@MainActivity)
                 }
             }
-            me.weishu.kernelsu.ui.screen.sui.SuiPermissionRequestDialog()
-
             DisposableEffect(darkMode) {
                 enableEdgeToEdge(
                     statusBarStyle = SystemBarStyle.auto(
@@ -293,7 +295,12 @@ open class MainActivity : FragmentActivity() {
 
             val capability by CapabilityRepository.state.collectAsStateWithLifecycle()
             val authenticationSession = rememberAuthenticationSession(this@MainActivity, ksuApp.securityRepository)
-            val wallpaperPage = wallpaperPageFor(navigator.backStack, selectedMainPage)
+            val wallpaperPage = if (WallpaperConfig.enabled && WallpaperConfig.multiBackgroundEnabled) {
+                val selectedMainPage by viewModel.selectedMainPage.collectAsStateWithLifecycle()
+                wallpaperPageFor(navigator.backStack, selectedMainPage)
+            } else {
+                WallpaperConfig.PAGE_HOME
+            }
             // Deterministic entry for verification: am start ... --es route sui_permissions
             val requestedRoute = intent.getStringExtra("route")
             val fakeRequest = intent.getStringExtra("fake_request")
@@ -306,6 +313,10 @@ open class MainActivity : FragmentActivity() {
                 }
             }
 
+            val prefs = remember { ksuApp.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+            var guidePage by rememberSaveable {
+                mutableStateOf(if (prefs.getBoolean("first_run_guide_done", false)) null else SkinPickerPage)
+            }
             CompositionLocalProvider(
                 LocalUriHandler provides object : UriHandler {
                     override fun openUri(uri: String) {
@@ -330,13 +341,14 @@ open class MainActivity : FragmentActivity() {
                     url = uiState.supportLinksCustomUrl,
                 ),
                 LocalLayoutVariant provides uiState.layoutVariant,
+                LocalUiSkin provides uiState.uiSkin,
                 LocalWallpaperPage provides wallpaperPage,
                 LocalCapabilityState provides capability,
                 LocalAppAuthenticator provides authenticationSession.authenticator,
             ) {
-                KernelSUTheme(appSettings = appSettings) {
-                    AppLockGate(authenticationSession, onCancel = { finish() }) {
-                    if (LocalAppUnlocked.current) IntentDispatcher(intentChannel = intentChannel)
+                KernelSUTheme(appSettings = appSettings, skin = uiState.uiSkin) {
+                    me.weishu.kernelsu.ui.screen.sui.SuiPermissionRequestDialog()
+                    IntentDispatcher(intentChannel = intentChannel)
                     val flashRoute = navigator.current() as? Route.Flash
                     var flashBackEnabled by remember(flashRoute) { mutableStateOf(false) }
                     val navigateBack: () -> Unit = {
@@ -365,18 +377,20 @@ open class MainActivity : FragmentActivity() {
                     }
                     val layoutDirection = LocalLayoutDirection.current
                     val wallpaperActive = LocalFolkWallpaperTokens.current != null
-                    val transition = remember(layoutDirection, navOriginState, wallpaperActive) {
-                        navTransition(layoutDirection, navOriginState, wallpaperActive)
+                    val couiSkin = LocalUiSkin.current == UiSkin.COUI
+                    val transition = remember(layoutDirection, navOriginState, wallpaperActive, couiSkin) {
+                        navTransition(layoutDirection, navOriginState, wallpaperActive, couiSkin)
                     }
-                    val popTransition = remember(layoutDirection, navOriginState, wallpaperActive) {
-                        navPopTransition(layoutDirection, navOriginState, wallpaperActive)
+                    val popTransition = remember(layoutDirection, navOriginState, wallpaperActive, couiSkin) {
+                        navPopTransition(layoutDirection, navOriginState, wallpaperActive, couiSkin)
                     }
                     val predictivePopTransition =
-                        remember(layoutDirection, navOriginState, wallpaperActive) {
+                        remember(layoutDirection, navOriginState, wallpaperActive, couiSkin) {
                             navPredictivePopTransition(
                                 layoutDirection,
                                 navOriginState,
                                 wallpaperActive,
+                                couiSkin,
                             )
                         }
                     val mainScreenEntry = remember(viewModel) {
@@ -394,7 +408,7 @@ open class MainActivity : FragmentActivity() {
                             entryDecorators = entryDecorators,
                             entryProvider = entryProvider<NavKey> {
                                 entry<Route.Main> { mainScreenEntry() }
-                                entry<Route.About> { AboutScreen() }
+                                entry<Route.About> { AboutScreen(onShowGuide = { guidePage = SkinPickerPage }) }
                                 entry<Route.Sulog> { SulogScreen() }
                                 entry<Route.Susfs> { me.weishu.kernelsu.ui.screen.SusfsScreen() }
                                 entry<Route.UtsView> {
@@ -442,7 +456,6 @@ open class MainActivity : FragmentActivity() {
                                     )
                                 }
                                 entry<Route.Wallpaper> { WallpaperScreen() }
-                                entry<Route.Font> { FontScreen() }
                                 entry<Route.SettingsCategory> { key -> CategorySettingsScreen(key.key) }
                                 entry<Route.WebDavBrowser> { key ->
                                     me.weishu.kernelsu.ui.screen.settings.WebDavBrowserScreen(key.path)
@@ -512,35 +525,22 @@ open class MainActivity : FragmentActivity() {
                             .fillMaxSize()
                             .trackNavPointer(navOriginState)
                     ) {
-                        WallpaperBackgroundLayer()
-                        androidx.compose.material3.Scaffold(
-                            containerColor = if (LocalFolkWallpaperTokens.current != null) {
-                                Color.Transparent
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainer
-                            }
-                        ) { navDisplay() }
+                        WithWallpaperBackground {
+                            FolkScaffold(containerColor = folkContainerColor()) { navDisplay() }
+                        }
                     }
-                    val prefs = remember {
-                        ksuApp.getSharedPreferences("settings", Context.MODE_PRIVATE)
-                    }
-                    var showFirstRunGuide by rememberSaveable {
-                        mutableStateOf(
-                            savedInstanceState == null &&
-                                !prefs.getBoolean("first_run_guide_done", false),
-                        )
-                    }
-                    if (showFirstRunGuide) {
+                    guidePage?.let { page ->
                         FirstRunGuide(
+                            currentPage = page,
+                            onPageChange = { guidePage = it },
+                            onSkinSelected = viewModel::setUiSkin,
                             onDismiss = {
                                 prefs.edit().putBoolean("first_run_guide_done", true).apply()
-                                showFirstRunGuide = false
+                                guidePage = null
                             },
                         )
                     }
-                    }
                     SideEffect { contentReady = true }
-                    AuthenticationHost(authenticationSession)
                 }
             }
         }
@@ -568,6 +568,13 @@ open class MainActivity : FragmentActivity() {
     private fun queueIntent(intent: Intent) {
         intentChannel.trySend(intent.normalizedForDispatch())
     }
+}
+
+@Composable
+private fun folkContainerColor(): Color = when {
+    LocalFolkWallpaperTokens.current != null -> Color.Transparent
+    LocalUiSkin.current == UiSkin.COUI -> MaterialTheme.colorScheme.background
+    else -> MaterialTheme.colorScheme.surfaceContainer
 }
 
 /** Some file managers put the payload of a VIEW intent into this legacy list extra. */
@@ -640,7 +647,9 @@ fun MainScreen(
         animatePageChanges = !useNavigationRail,
     )
     val isFullFeatured = useFullFeaturedLayout()
-    var userScrollEnabled by remember(isFullFeatured) { mutableStateOf(isFullFeatured) }
+    val navModeRevision = NavModeConfig.revision.collectAsStateWithLifecycle().value
+    val pageSwipe = remember(navModeRevision) { NavModeConfig.pageSwipe }
+    val userScrollEnabled = isFullFeatured && pageSwipe
 
     // Re-probe identity and the root shell whenever the app returns to the foreground, so a
     // grant/revocation done while we were backgrounded is reflected without a restart.
@@ -745,12 +754,6 @@ fun MainScreen(
     }
     PagerSyncEffects(mainPagerState, destinations, onPageChanged)
 
-    // A destination that was hidden releases its slot; the others move up instead of the user
-    // being thrown to another page.
-    LaunchedEffect(destinations) {
-        mainPagerState.syncToDestinations()
-    }
-
     MainScreenBackHandler(mainPagerState, navController)
 
     CompositionLocalProvider(
@@ -758,10 +761,19 @@ fun MainScreen(
     ) {
         val contentReady = rememberContentReady()
         val renderPagerPages = contentReady || mainPagerState.isNavigating
+        var pagerWarmed by remember { mutableStateOf(false) }
+        LaunchedEffect(contentReady, isFullFeatured, mainPagerState) {
+            if (contentReady && isFullFeatured) {
+                delay(250)
+                pagerWarmed = true
+            } else {
+                pagerWarmed = false
+            }
+        }
         val floatingBarRevision = FloatingBarConfig.revision.collectAsStateWithLifecycle().value
-        val navModeRevision = NavModeConfig.revision.collectAsStateWithLifecycle().value
         val navMode = remember(navModeRevision) { NavModeConfig.mode }
-        val floatingBarEnabled = navMode == NavMode.Floating
+        val floatingBarEnabled = isFullFeatured &&
+            (LocalUiSkin.current == UiSkin.COUI || navMode == NavMode.Floating)
         val floatingBarStyle = remember(floatingBarRevision) { FloatingBarConfig.style }
         val floatingBarCompact = remember(floatingBarRevision) { FloatingBarConfig.compact }
         val floatingBarGlassEnabled = floatingBarEnabled &&
@@ -779,7 +791,12 @@ fun MainScreen(
             Box(modifier = Modifier.navBarLiquefiable(floatingLiquidState)) {
                 HorizontalPager(
                     state = mainPagerState.pagerState,
-                    beyondViewportPageCount = if (renderPagerPages) 1 else 0,
+                    beyondViewportPageCount = when {
+                        !isFullFeatured -> 0
+                        pagerWarmed -> destinations.lastIndex
+                        renderPagerPages -> 1
+                        else -> 0
+                    },
                     overscrollEffect = null,
                     userScrollEnabled = userScrollEnabled,
                     pageNestedScrollConnection = pageNestedScrollConnection(
@@ -804,19 +821,17 @@ fun MainScreen(
             }
         }
 
-        val wallpaperActive = LocalFolkWallpaperTokens.current != null
-        if (useNavigationRail) {
+        if (!isFullFeatured) {
+            val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            FolkScaffold(containerColor = folkContainerColor()) {
+                pagerContent(navBarBottomPadding)
+            }
+        } else if (useNavigationRail && LocalUiSkin.current != UiSkin.COUI) {
             val startInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
                 .only(WindowInsetsSides.Start)
             val navBarBottomPadding = WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
 
-            androidx.compose.material3.Scaffold(
-                containerColor = if (wallpaperActive) {
-                    Color.Transparent
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainer
-                }
-            ) {
+            FolkScaffold(containerColor = folkContainerColor()) {
                 Row {
                     SideRail(
                         navigationBadge = navigationBadge,
@@ -835,7 +850,11 @@ fun MainScreen(
                 visibility = floatingBarVisibility,
                 autoHide = floatingAutoHide,
                 swipeHide = floatingSwipeHide,
-                reservedHeight = floatingBarReservedHeight(floatingBarCompact, floatingBarStyle),
+                reservedHeight = if (LocalUiSkin.current == UiSkin.COUI) {
+                    CouiFloatingBarReservedHeight
+                } else {
+                    floatingBarReservedHeight(floatingBarCompact, floatingBarStyle)
+                },
                 navigationBadge = navigationBadge,
                 liquidState = floatingLiquidState,
                 onUserInteraction = { floatingBarVisibility.onUserInteraction() },
@@ -846,13 +865,9 @@ fun MainScreen(
                 BottomBar(navigationBadge)
             }
 
-            androidx.compose.material3.Scaffold(
+            FolkScaffold(
                 bottomBar = bottomBar,
-                containerColor = if (wallpaperActive) {
-                    Color.Transparent
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainer
-                }
+                containerColor = folkContainerColor(),
             ) { innerPadding ->
                 pagerContent(innerPadding.calculateBottomPadding())
             }
@@ -877,6 +892,11 @@ private fun FloatingNavHost(
         !swipeHide -> visibility.visible
         else -> visibility.visible && !visibility.isScrollingDown
     }
+    val couiBackdrop = if (LocalUiSkin.current == UiSkin.COUI && Build.VERSION.SDK_INT >= 34) {
+        rememberCouiBackdrop(parent = LocalCouiWallpaperBackdrop.current)
+    } else {
+        null
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -887,10 +907,16 @@ private fun FloatingNavHost(
             LocalFloatingBarVisible provides barVisible,
             LocalFloatingBarReservedHeight provides reservedHeight,
         ) {
-            pagerContent(
-                reservedHeight +
-                    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (couiBackdrop != null) Modifier.couiBackdrop(couiBackdrop) else Modifier),
+            ) {
+                pagerContent(
+                    reservedHeight +
+                        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                )
+            }
             AnimatedVisibility(
                 visible = barVisible,
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -900,6 +926,7 @@ private fun FloatingNavHost(
                 FloatingBar(
                     navigationBadge = navigationBadge,
                     liquidState = liquidState,
+                    backdrop = couiBackdrop,
                     onUserInteraction = onUserInteraction,
                 )
             }
@@ -913,12 +940,12 @@ private fun PagerSyncEffects(
     destinations: List<BottomBarDestination>,
     onPageChanged: (Int) -> Unit,
 ) {
-    val livePage = mainPagerState.pagerState.currentPage
-    LaunchedEffect(livePage) {
-        destinations.getOrNull(livePage)?.let { onPageChanged(it.ordinal) }
-    }
-    LaunchedEffect(livePage) {
-        mainPagerState.syncPage()
+    LaunchedEffect(mainPagerState, destinations, onPageChanged) {
+        mainPagerState.syncToDestinations()
+        snapshotFlow { mainPagerState.pagerState.settledPage }.collect { settledPage ->
+            mainPagerState.syncPage()
+            destinations.getOrNull(settledPage)?.let { onPageChanged(it.ordinal) }
+        }
     }
 }
 
@@ -926,9 +953,12 @@ private fun navTransition(
     layoutDirection: LayoutDirection,
     originState: NavOriginState,
     wallpaperActive: Boolean,
+    coui: Boolean,
 ): AnimatedContentTransitionScope<Scene<NavKey>>.() -> ContentTransform = {
     if (wallpaperActive) {
         wallpaperPushTransform()
+    } else if (coui) {
+        couiPushTransform(layoutDirection)
     } else {
         val expandable = originState.hasExpandableOrigin()
         val targetKey = targetState.entries.lastOrNull()?.contentKey
@@ -955,9 +985,12 @@ private fun navPopTransition(
     layoutDirection: LayoutDirection,
     originState: NavOriginState,
     wallpaperActive: Boolean,
+    coui: Boolean,
 ): AnimatedContentTransitionScope<Scene<NavKey>>.() -> ContentTransform = {
     if (wallpaperActive) {
         wallpaperPopTransform()
+    } else if (coui) {
+        couiPopTransform(layoutDirection)
     } else {
         val sourceKey = initialState.entries.lastOrNull()?.contentKey
         if (originState.hasCachedOrigin(sourceKey)) {
@@ -972,9 +1005,12 @@ private fun navPredictivePopTransition(
     layoutDirection: LayoutDirection,
     originState: NavOriginState,
     wallpaperActive: Boolean,
+    coui: Boolean,
 ): AnimatedContentTransitionScope<Scene<NavKey>>.(Int) -> ContentTransform = {
     if (wallpaperActive) {
         wallpaperPopTransform()
+    } else if (coui) {
+        couiPopTransform(layoutDirection)
     } else {
         val sourceKey = initialState.entries.lastOrNull()?.contentKey
         if (originState.hasCachedOrigin(sourceKey)) {
@@ -1035,6 +1071,29 @@ private fun slideTransition(
         defaultTransitionSpec<NavKey>().invoke(this)
     }
 }
+
+private fun couiPushTransform(layoutDirection: LayoutDirection): ContentTransform =
+    ContentTransform(
+        targetContentEnter = slideInHorizontally(
+            animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+        ) { width -> if (layoutDirection == LayoutDirection.Rtl) -width else width },
+        initialContentExit = slideOutHorizontally(
+            animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+        ) { width -> if (layoutDirection == LayoutDirection.Rtl) width / 4 else -width / 4 } + fadeOut(
+            animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+        ),
+    )
+
+private fun couiPopTransform(layoutDirection: LayoutDirection): ContentTransform =
+    ContentTransform(
+        targetContentEnter = EnterTransition.None,
+        initialContentExit = slideOutHorizontally(
+            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        ) { width -> if (layoutDirection == LayoutDirection.Rtl) -width else width } + fadeOut(
+            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        ),
+        targetContentZIndex = -1f,
+    )
 
 private fun wallpaperPushTransform(): ContentTransform =
     ContentTransform(
