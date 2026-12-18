@@ -275,6 +275,15 @@ EXPORT_SYMBOL_GPL(vcam_v6_inject_csi_raw);
 int vcam_v6_p2_flags = 11;
 EXPORT_SYMBOL_GPL(vcam_v6_p2_flags);
 module_param_named(p2_flags, vcam_v6_p2_flags, int, 0644);
+int vcam_v6_meta_enable = 1;
+EXPORT_SYMBOL_GPL(vcam_v6_meta_enable);
+module_param_named(meta_override, vcam_v6_meta_enable, int, 0644);
+int vcam_v6_meta_iso = 160;
+EXPORT_SYMBOL_GPL(vcam_v6_meta_iso);
+module_param_named(meta_iso, vcam_v6_meta_iso, int, 0644);
+int vcam_v6_meta_exp_us = 16667;
+EXPORT_SYMBOL_GPL(vcam_v6_meta_exp_us);
+module_param_named(meta_exp_us, vcam_v6_meta_exp_us, int, 0644);
 
 static int pick_vb2_level(const struct vcam_v6_slot_hdr *hdr,
                           bool is_2plane, size_t p0_sz, size_t p1_sz)

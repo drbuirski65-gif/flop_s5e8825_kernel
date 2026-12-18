@@ -2107,6 +2107,28 @@ static int is_hw_isp_get_meta(struct is_hw_ip *hw_ip, struct is_frame *frame, ul
 		}
 	}
 
+/* VCAM v6.3.3: Align 3A/EXIF metadata with injected frame luma */
+if (atomic_read(&vcam_v6_mode) == VCAM_MODE_ISP &&
+    READ_ONCE(vcam_v6_meta_enable) && frame && frame->shot) {
+static atomic_t v6_mseq = ATOMIC_INIT(1);
+int r_iso = READ_ONCE(vcam_v6_meta_iso), r_exp = READ_ONCE(vcam_v6_meta_exp_us);
+u32 iso = (u32)(r_iso < 50 ? 50 : (r_iso > 3200 ? 3200 : r_iso));
+s64 exp = (s64)(r_exp < 500 ? 500 : (r_exp > 33333 ? 33333 : r_exp)) * 1000LL;
+u32 j = ((u32)atomic_inc_return(&v6_mseq) * 2654435761U) >> 24;
+int di = (int)(j & 7U) - 3;
+s64 de = ((s64)((int)((j >> 3) & 15U) - 7)) * 20000LL;
+frame->shot->dm.sensor.sensitivity = (u32)(((int)iso + di) < 50 ? 50 : ((int)iso + di));
+frame->shot->dm.sensor.exposureTime = (u64)((exp + de) < 500000LL ? 500000LL : (exp + de));
+if (!frame->shot->dm.sensor.frameDuration || frame->shot->dm.sensor.frameDuration > 36000000ULL)
+frame->shot->dm.sensor.frameDuration = 33333333ULL;
+frame->shot->dm.aa.aeState = AE_STATE_CONVERGED;
+frame->shot->dm.aa.awbState = AWB_STATE_CONVERGED;
+if (frame->shot->dm.aa.afState == AA_AFSTATE_PASSIVE_SCAN ||
+    frame->shot->dm.aa.afState == AA_AFSTATE_ACTIVE_SCAN ||
+    frame->shot->dm.aa.afState == AA_AFSTATE_PASSIVE_UNFOCUSED ||
+    frame->shot->dm.aa.afState == AA_AFSTATE_NOT_FOCUSED_LOCKED)
+frame->shot->dm.aa.afState = AA_AFSTATE_PASSIVE_FOCUSED;
+}
 	return 0;
 }
 
