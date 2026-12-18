@@ -1,3 +1,4 @@
+#include <linux/moduleparam.h>
 #include <asm/cacheflush.h>
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/module.h>
@@ -269,6 +270,9 @@ int vcam_v6_inject_csi_raw(void *kvaddr, dma_addr_t dvaddr,
     return 0;
 }
 EXPORT_SYMBOL_GPL(vcam_v6_inject_csi_raw);
+int vcam_v6_p2_flags = 1;
+EXPORT_SYMBOL_GPL(vcam_v6_p2_flags);
+module_param_named(p2_flags, vcam_v6_p2_flags, int, 0644);
 
 static int pick_vb2_level(const struct vcam_v6_slot_hdr *hdr,
                           bool is_2plane, size_t p0_sz, size_t p1_sz)
@@ -549,7 +553,7 @@ static ssize_t vcam_status_show(struct kobject *kobj, struct kobj_attribute *att
         strscpy(fc_str, "NONE", sizeof(fc_str));
     }
     return scnprintf(buf, PAGE_SIZE,
-        "version=%u (v6.3-isp0-p2)\nactive_mode=%d\nactive_slot=%d\n"
+        "version=%u (v6.3.1-isp0-p2)\nactive_mode=%d\nactive_slot=%d\n"
         "sensor_blend=%d\nkeep_rows=%d/%d\nres=%dx%d\n"
         "matched_pyramid=%dx%d (level=%d)\nisp_stride=%d\n"
         "isp_fourcc=%s (0x%08x)\nisp_buf_bytes=%d\nisp_has_kvaddr=%d\n"

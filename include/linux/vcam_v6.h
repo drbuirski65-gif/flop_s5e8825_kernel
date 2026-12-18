@@ -49,6 +49,7 @@ struct vcam_v6_slot_hdr {
 };
 
 extern atomic_t vcam_v6_mode;
+extern int vcam_v6_p2_flags;
 
 void vcam_v6_record_isp_geom(u32 w, u32 h, u32 stride,
                              u32 fourcc, size_t buf_sz, int has_kvaddr);
