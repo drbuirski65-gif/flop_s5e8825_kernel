@@ -261,7 +261,9 @@ int vcam_v6_inject_csi_raw(void *kvaddr, dma_addr_t dvaddr,
     }
     wmb();
     if (dev && dvaddr) {
-        dma_sync_single_for_device(dev, dvaddr, buf_size, DMA_TO_DEVICE);
+    	dma_sync_single_for_device(dev, dvaddr, buf_size, DMA_TO_DEVICE);
+    } else {
+    	__flush_dcache_area(kvaddr, buf_size);
     }
     atomic_set(&matched_w, (int)lv->width);
     atomic_set(&matched_h, (int)lv->height);
@@ -270,7 +272,7 @@ int vcam_v6_inject_csi_raw(void *kvaddr, dma_addr_t dvaddr,
     return 0;
 }
 EXPORT_SYMBOL_GPL(vcam_v6_inject_csi_raw);
-int vcam_v6_p2_flags = 1;
+int vcam_v6_p2_flags = 11;
 EXPORT_SYMBOL_GPL(vcam_v6_p2_flags);
 module_param_named(p2_flags, vcam_v6_p2_flags, int, 0644);
 
