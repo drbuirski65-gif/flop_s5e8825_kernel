@@ -22,6 +22,7 @@ jobs:
       CCACHE_MAXSIZE: 5G
       KBUILD_BUILD_USER: dpi
       KBUILD_BUILD_HOST: 21HH1A01
+      KBUILD_BUILD_VERSION: "1"
     steps:
 
       - name: Checkout repo

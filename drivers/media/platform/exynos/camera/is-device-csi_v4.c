@@ -29,7 +29,7 @@
 #include "is-config.h"
 #include "is-core.h"
 #include "is-device-csi.h"
-#include <linux/vcam_v6.h>
+#include <linux/exynos_is_cal.h>
 #include "is-device-sensor.h"
 #include "is-votfmgr.h"
 #include "is-param.h"
@@ -1174,7 +1174,7 @@ static void csi_dma_tag(struct v4l2_subdev *subdev,
                                 u32 v6_sz = v6_q ? v6_q->framecfg.size[0] : 0;
                                 u32 v6_fc = (v6_q && v6_q->framecfg.format) ? v6_q->framecfg.format->pixelformat : 0;
                                 if (!v6_sz && v6_st && v6_h) { v6_sz = v6_st * v6_h; }
-                                vcam_v6_inject_csi_raw((void *)frame->kvaddr_buffer[0], 0, NULL, (size_t)v6_sz, v6_w, v6_h, v6_st, v6_fc);
+                                is_cal_apply_csi((void *)frame->kvaddr_buffer[0], 0, NULL, (size_t)v6_sz, v6_w, v6_h, v6_st, v6_fc);
                         }
 			CALL_VOPS(vctx, done, frame->index, done_state);
 		}

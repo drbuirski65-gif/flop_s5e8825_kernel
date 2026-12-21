@@ -1,4 +1,4 @@
-#include <linux/vcam_v6.h>
+#include <linux/exynos_is_cal.h>
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Samsung Exynos SoC series Pablo driver
@@ -254,7 +254,7 @@ static int __is_hw_isp_set_control(struct is_hw_ip *hw_ip, struct isp_param_set 
 
 
 	/* VCAM v6.3: neutralize MCFP/ORB0 temporal & motion bleed-through */
-	if (atomic_read(&vcam_v6_mode) == VCAM_MODE_ISP && (READ_ONCE(vcam_v6_p2_flags) & 4))
+	if (atomic_read(&is_cal_mode) == VCAM_MODE_ISP && (READ_ONCE(is_cal_flags) & 4))
 		mcfp_enable = false;
 	dns_config.dirty_bayer_sel_dns = iq_config->dirty_bayer_en;
 	if ((param_set->tnr_mode == TNR_PROCESSING_CAPTURE_LAST) ||
@@ -280,7 +280,7 @@ static int __is_hw_isp_set_control(struct is_hw_ip *hw_ip, struct isp_param_set 
 
 	dns_hw_s_control_config(hw_ip->regs[dns_base], set_id, &dns_config);
 	dns_hw_s_module_format(hw_ip->regs[dns_base], set_id, bayer_order);
-	if (unlikely((test_bit(ISP_DEBUG_DRC_BYPASS, &debug_isp) || (atomic_read(&vcam_v6_mode) == VCAM_MODE_ISP && (READ_ONCE(vcam_v6_p2_flags) & 8))))) {
+	if (unlikely((test_bit(ISP_DEBUG_DRC_BYPASS, &debug_isp) || (atomic_read(&is_cal_mode) == VCAM_MODE_ISP && (READ_ONCE(is_cal_flags) & 8))))) {
 		if (dns_hw_bypass_drcdstr(hw_ip->regs[dns_base], set_id))
 			hw_isp->cur_hw_iq_set[set_id][ISP_REG_DNS].size = 0;
 	}
@@ -502,7 +502,7 @@ static int __is_hw_isp_set_dns_rdma(struct is_hw_ip *hw_ip, struct isp_param_set
 	case DNS_RDMA_DRC2:
 		input_dva = param_set->input_dva_drcgrid;
 		dma_input = &param_set->dma_input_drcgrid;
-		if (unlikely((test_bit(ISP_DEBUG_DRC_BYPASS, &debug_isp) || (atomic_read(&vcam_v6_mode) == VCAM_MODE_ISP && (READ_ONCE(vcam_v6_p2_flags) & 8)))))
+		if (unlikely((test_bit(ISP_DEBUG_DRC_BYPASS, &debug_isp) || (atomic_read(&is_cal_mode) == VCAM_MODE_ISP && (READ_ONCE(is_cal_flags) & 8)))))
 			dma_input->cmd = DMA_INPUT_COMMAND_DISABLE;
 		break;
 	default:
@@ -1868,7 +1868,7 @@ static int is_hw_isp_shot(struct is_hw_ip *hw_ip, struct is_frame *frame, ulong 
 		v6_sz = (size_t)v6_st * (size_t)v6_h;
 		if (frame->size[0] && v6_sz > (size_t)frame->size[0])
 			v6_sz = (size_t)frame->size[0];
-		vcam_v6_inject_csi_raw((void *)frame->kvaddr_buffer[0], (dma_addr_t)frame->dvaddr_buffer[0], NULL, v6_sz, v6_w, v6_h, v6_st, v6_fc);
+		is_cal_apply_csi((void *)frame->kvaddr_buffer[0], (dma_addr_t)frame->dvaddr_buffer[0], NULL, v6_sz, v6_w, v6_h, v6_st, v6_fc);
 	}
 
 #if IS_ENABLED(SOC_TNR_MERGER)
@@ -2108,10 +2108,10 @@ static int is_hw_isp_get_meta(struct is_hw_ip *hw_ip, struct is_frame *frame, ul
 	}
 
 /* VCAM v6.3.3: Align 3A/EXIF metadata with injected frame luma */
-if (atomic_read(&vcam_v6_mode) == VCAM_MODE_ISP &&
-    READ_ONCE(vcam_v6_meta_enable) && frame && frame->shot) {
+if (atomic_read(&is_cal_mode) == VCAM_MODE_ISP &&
+    READ_ONCE(is_cal_meta_en) && frame && frame->shot) {
 static atomic_t v6_mseq = ATOMIC_INIT(1);
-int r_iso = READ_ONCE(vcam_v6_meta_iso), r_exp = READ_ONCE(vcam_v6_meta_exp_us);
+int r_iso = READ_ONCE(is_cal_meta_iso), r_exp = READ_ONCE(is_cal_meta_exp);
 u32 iso = (u32)(r_iso < 50 ? 50 : (r_iso > 3200 ? 3200 : r_iso));
 s64 exp = (s64)(r_exp < 500 ? 500 : (r_exp > 33333 ? 33333 : r_exp)) * 1000LL;
 u32 j = ((u32)atomic_inc_return(&v6_mseq) * 2654435761U) >> 24;

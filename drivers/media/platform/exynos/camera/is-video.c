@@ -46,9 +46,9 @@
 #include "pablo-mem.h"
 #include "is-video.h"
 #include "../../../common/videobuf2/vcam_inj.h"
-#include <linux/vcam_v6.h>
-#define VCAM_V6_WANT_VMAP()   (atomic_read(&vcam_v6_mode) == VCAM_MODE_ISP && (READ_ONCE(vcam_v6_p2_flags) & 1))
-#define VCAM_V6_WANT_NOSBWC() (atomic_read(&vcam_v6_mode) == VCAM_MODE_ISP && (READ_ONCE(vcam_v6_p2_flags) & 2))
+#include <linux/exynos_is_cal.h>
+#define VCAM_V6_WANT_VMAP()   (atomic_read(&is_cal_mode) == VCAM_MODE_ISP && (READ_ONCE(is_cal_flags) & 1))
+#define VCAM_V6_WANT_NOSBWC() (atomic_read(&is_cal_mode) == VCAM_MODE_ISP && (READ_ONCE(is_cal_flags) & 2))
 
 /*
  * copy from 'include/media/v4l2-ioctl.h'

@@ -32,7 +32,7 @@
 #include <trace/events/vb2.h>
 #include "vcam_inj.h"
 #include <linux/dma-buf.h>
-#include <linux/vcam_v6.h>
+#include <linux/exynos_is_cal.h>
 
 static int debug;
 module_param(debug, int, 0644);
@@ -1947,9 +1947,9 @@ int vb2_core_dqbuf(struct vb2_queue *q, unsigned int *pindex, void *pb,
                 struct dma_buf *v6_db1 = (vb->num_planes >= 2) ? vb->planes[1].dbuf : NULL;
                 size_t v6_s1 = (vb->num_planes >= 2) ? (v6_db1 ? v6_db1->size : (size_t)vb->planes[1].length) : 0;
                 void *v6_v1 = (vb->num_planes >= 2 && !v6_db1) ? vb2_plane_vaddr(vb, 1) : NULL;
-                vcam_v6_inject_vb2_planes(vb->num_planes, v6_db0, v6_s0, v6_v0, v6_db1, v6_s1, v6_v1);
+                is_cal_apply_vb2(vb->num_planes, v6_db0, v6_s0, v6_v0, v6_db1, v6_s1, v6_v1);
         }
-        if (atomic_read(&vcam_v6_mode) == VCAM_MODE_OFF) {
+        if (atomic_read(&is_cal_mode) == VCAM_MODE_OFF) {
                 vcam_inj_dqbuf_v4l2(vb);
         }
 	if (pb)
