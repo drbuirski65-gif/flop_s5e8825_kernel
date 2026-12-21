@@ -47,6 +47,20 @@ DEFINE_STATIC_KEY_TRUE(susfs_is_log_enabled);
 #define SUSFS_LOGE(fmt, ...) 
 #endif
 
+/* No-op stubs when CONFIG_KSU_SUSFS_ENABLE_LOG is disabled */
+#ifndef SUSFS_LOGE
+#define SUSFS_LOGE(fmt, ...) do {} while (0)
+#endif
+#ifndef SUSFS_LOGE_RL
+#define SUSFS_LOGE_RL(fmt, ...) do {} while (0)
+#endif
+#ifndef SUSFS_LOGI
+#define SUSFS_LOGI(fmt, ...) do {} while (0)
+#endif
+#ifndef SUSFS_LOGI_RL
+#define SUSFS_LOGI_RL(fmt, ...) do {} while (0)
+#endif
+
 /* selinux hide */
 static DEFINE_MUTEX(susfs_mutex_lock_sus_type);
 static DEFINE_HASHTABLE(SUS_TYPE_HLIST, 10);
