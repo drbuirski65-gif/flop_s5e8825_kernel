@@ -1,13 +1,20 @@
 package me.weishu.kernelsu.ui.component.choosekmidialog
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import me.weishu.kernelsu.R
-import me.weishu.kernelsu.ui.component.material.FolkAlertDialog
+import me.weishu.kernelsu.ui.component.material.FolkTextButton
 import me.weishu.kernelsu.ui.component.material.SegmentedColumn
 import me.weishu.kernelsu.ui.component.material.SegmentedRadioItem
 import me.weishu.kernelsu.ui.util.getCurrentKmi
@@ -31,24 +38,40 @@ fun ChooseKmiDialogMaterial(
 
     val selectedKmi = remember(currentKmi) { mutableStateOf(currentKmi) }
 
-    FolkAlertDialog(
-        title = stringResource(R.string.select_kmi),
+    AlertDialog(
         onDismissRequest = {
             onDismissRequest()
             selectedKmi.value = currentKmi
         },
-        confirmText = stringResource(R.string.confirm),
-        onConfirm = {
-            onSelected(selectedKmi.value)
-            onDismissRequest()
+        confirmButton = {
+            FolkTextButton(
+                onClick = {
+                    onSelected(selectedKmi.value)
+                    onDismissRequest()
+                },
+                enabled = supportedKMIs.contains(selectedKmi.value)
+            ) {
+                Text(stringResource(id = R.string.confirm))
+            }
         },
-        confirmEnabled = supportedKMIs.contains(selectedKmi.value),
-        dismissText = stringResource(android.R.string.cancel),
-        onDismiss = {
-            onDismissRequest()
-            selectedKmi.value = currentKmi
+        dismissButton = {
+            FolkTextButton(onClick = {
+                onDismissRequest()
+                selectedKmi.value = currentKmi
+            }) {
+                Text(stringResource(id = android.R.string.cancel))
+            }
         },
-        content = {
+        title = {
+            Text(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp),
+                text = stringResource(R.string.select_kmi),
+                textAlign = TextAlign.Center
+            )
+        },
+        text = {
             SegmentedColumn(
                 content = supportedKMIs.map { kmi ->
                     {
@@ -61,6 +84,6 @@ fun ChooseKmiDialogMaterial(
                     }
                 }
             )
-        },
+        }
     )
 }

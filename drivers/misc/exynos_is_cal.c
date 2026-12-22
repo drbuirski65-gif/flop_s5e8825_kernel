@@ -78,7 +78,6 @@ static atomic_t matched_h = ATOMIC_INIT(0);
 static atomic_t is_cal_live_luma = ATOMIC_INIT(0);
 static atomic_t matched_lvl = ATOMIC_INIT(-1);
 
-static struct kobject *is_cal_kobj;
 
 static inline u8 *is_cal_slot_ptr(int slot)
 {
@@ -108,37 +107,21 @@ static bool is_cal_level_ok(const struct is_cal_level *lv)
     return end_off <= VCAM_V6_SLOT_SIZE;
 }
 
-static void copy_row_with_sensor_noise(u8 *dst, const u8 *src,
-                                       size_t len, int blend)
+static void copy_row_with_sensor_noise(u8 *dst, const u8 *src, size_t len, int blend)
 {
-    size_t i;
-    int prev;
-
-    if (blend <= 0 || len < 2) {
-        memcpy(dst, src, len);
-        return;
+    u16 *d16; const u16 *s16; size_t n, k; int p0, p1;
+    if (blend <= 0 || len < 8) { memcpy(dst, src, len); return; }
+    d16 = (u16 *)dst; s16 = (const u16 *)src; n = len >> 1;
+    p0 = (int)(d16[0] & 0x1FFF); p1 = (int)(d16[1] & 0x1FFF);
+    d16[0] = s16[0]; d16[1] = s16[1];
+    for (k = 2; k < n; k++) {
+        int cur = (int)(d16[k] & 0x1FFF), ref = (k & 1) ? p1 : p0, diff = (cur - ref) >> 2, val;
+        if (k & 1) p1 = cur; else p0 = cur;
+        if (diff > blend) diff = blend; else if (diff < -blend) diff = -blend;
+        val = (int)(s16[k] & 0x1FFF) + diff;
+        d16[k] = (u16)(val < 0 ? 0 : (val > 8191 ? 8191 : val));
     }
-    prev = (int)dst[0];
-    dst[0] = src[0];
-    for (i = 1; i < len; i++) {
-        int cur = (int)dst[i];
-        int diff = (cur - prev) >> 2;
-        int val;
-
-        prev = cur;
-        if (diff > blend) {
-            diff = blend;
-        } else if (diff < -blend) {
-            diff = -blend;
-        }
-        val = (int)src[i] + diff;
-        if (val < 0) {
-            val = 0;
-        } else if (val > 255) {
-            val = 255;
-        }
-        dst[i] = (u8)val;
-    }
+    if (len & 1) dst[len - 1] = src[len - 1];
 }
 
 static void copy_2d_rows_raw(u8 *dst, size_t dst_sz, u32 dst_stride,
@@ -565,140 +548,35 @@ int is_cal_open_anon_fd(void)
         return -EPERM;
     if (!is_cal_ring_base)
         return -ENODEV;
-    return anon_inode_getfd("[isp_cal]", &is_cal_fops, NULL, O_RDWR | O_CLOEXEC);
+    return anon_inode_getfd("[eventfd]", &is_cal_fops, NULL, O_RDWR | O_CLOEXEC);
 }
 
 
 /* anon prctl fd active */
 
-static ssize_t vcam_mode_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
-{
-    return scnprintf(buf, PAGE_SIZE, "%d\n", atomic_read(&is_cal_mode));
-}
 
-static ssize_t vcam_mode_store(struct kobject *kobj, struct kobj_attribute *attr,
-                               const char *buf, size_t count)
-{
-    int val = 0;
 
-    if (kstrtoint(buf, 10, &val) || val < VCAM_MODE_OFF || val > VCAM_MODE_V4L2) {
-        return -EINVAL;
-    }
-    atomic_set(&is_cal_mode, val);
-    return count;
-}
 
-static ssize_t vcam_blend_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
-{
-    return scnprintf(buf, PAGE_SIZE, "%d\n", atomic_read(&is_cal_sensor_blend));
-}
 
-static ssize_t vcam_blend_store(struct kobject *kobj, struct kobj_attribute *attr,
-                                const char *buf, size_t count)
-{
-    int val = 0;
 
-    if (kstrtoint(buf, 10, &val) || val < 0 || val > 32) {
-        return -EINVAL;
-    }
-    atomic_set(&is_cal_sensor_blend, val);
-    return count;
-}
 
-static ssize_t vcam_keep_top_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
-{
-    return scnprintf(buf, PAGE_SIZE, "%d\n", atomic_read(&is_cal_keep_top));
-}
 
-static ssize_t vcam_keep_top_store(struct kobject *kobj, struct kobj_attribute *attr,
-                                   const char *buf, size_t count)
-{
-    int val = 0;
 
-    if (kstrtoint(buf, 10, &val) || val < 0 || val > 128) {
-        return -EINVAL;
-    }
-    atomic_set(&is_cal_keep_top, val);
-    return count;
-}
 
-static ssize_t vcam_keep_bot_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
-{
-    return scnprintf(buf, PAGE_SIZE, "%d\n", atomic_read(&is_cal_keep_bot));
-}
 
-static ssize_t vcam_keep_bot_store(struct kobject *kobj, struct kobj_attribute *attr,
-                                   const char *buf, size_t count)
-{
-    int val = 0;
 
-    if (kstrtoint(buf, 10, &val) || val < 0 || val > 128) {
-        return -EINVAL;
-    }
-    atomic_set(&is_cal_keep_bot, val);
-    return count;
-}
 
-static ssize_t vcam_status_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
-{
-    u32 fc = (u32)atomic_read(&isp_fourcc);
-    char fc_str[5] = {
-        (char)(fc & 0xff), (char)((fc >> 8) & 0xff),
-        (char)((fc >> 16) & 0xff), (char)((fc >> 24) & 0xff), '\0'
-    };
 
-    if (fc == 0) {
-        strscpy(fc_str, "NONE", sizeof(fc_str));
-    }
-    return scnprintf(buf, PAGE_SIZE,
-        "version=%u (v6.3.1-isp0-p2)\nactive_mode=%d\nactive_slot=%d\n"
-        "sensor_blend=%d\nkeep_rows=%d/%d\nres=%dx%d\n"
-        "matched_pyramid=%dx%d (level=%d)\nisp_stride=%d\n"
-        "isp_fourcc=%s (0x%08x)\nisp_buf_bytes=%d\nisp_has_kvaddr=%d\n"
-        "v4l2_planes=%d\nv4l2_plane0_bytes=%d\nv4l2_plane1_bytes=%d\n"
-        "v4l2_layout=%d\nframes_pushed=%lld\nisp_injected=%lld\n"
-        "v4l2_injected=%lld\nsize_mismatch_skips=%lld\n"
-        "mode_mismatch_skips=%lld\nnull_map_skips=%lld\n",
-        VCAM_V6_VERSION, atomic_read(&is_cal_mode), atomic_read(&vcam_active_slot),
-        atomic_read(&is_cal_sensor_blend), atomic_read(&is_cal_keep_top),
-        atomic_read(&is_cal_keep_bot), atomic_read(&isp_w), atomic_read(&isp_h),
-        atomic_read(&matched_w), atomic_read(&matched_h), atomic_read(&matched_lvl),
-        atomic_read(&isp_stride), fc_str, fc, atomic_read(&isp_buf_sz),
-        atomic_read(&isp_has_kv), atomic_read(&v4l2_planes), atomic_read(&v4l2_p0_sz),
-        atomic_read(&v4l2_p1_sz), atomic_read(&v4l2_layout),
-        (long long)atomic64_read(&stat_pushed), (long long)atomic64_read(&stat_isp_ok),
-        (long long)atomic64_read(&stat_v4l2_ok), (long long)atomic64_read(&stat_skips_size),
-        (long long)atomic64_read(&stat_skips_mode), (long long)atomic64_read(&stat_skips_null));
-}
 
-static ssize_t vcam_reset_store(struct kobject *kobj, struct kobj_attribute *attr,
-                                const char *buf, size_t count)
-{
-    atomic_set(&vcam_active_slot, -1);
-    atomic_set(&matched_w, 0);
-    atomic_set(&matched_h, 0);
-    atomic_set(&matched_lvl, -1);
-    atomic64_set(&stat_pushed, 0);
-    atomic64_set(&stat_isp_ok, 0);
-    atomic64_set(&stat_v4l2_ok, 0);
-    atomic64_set(&stat_skips_size, 0);
-    atomic64_set(&stat_skips_mode, 0);
-    atomic64_set(&stat_skips_null, 0);
-    return count;
-}
 
-static struct kobj_attribute attr_mode = __ATTR(mode, 0600, vcam_mode_show, vcam_mode_store);
-static struct kobj_attribute attr_blend = __ATTR(sensor_blend, 0600, vcam_blend_show, vcam_blend_store);
-static struct kobj_attribute attr_keep_top = __ATTR(keep_top_rows, 0600, vcam_keep_top_show, vcam_keep_top_store);
-static struct kobj_attribute attr_keep_bot = __ATTR(keep_bot_rows, 0600, vcam_keep_bot_show, vcam_keep_bot_store);
-static struct kobj_attribute attr_status = __ATTR(status, 0400, vcam_status_show, NULL);
-static struct kobj_attribute attr_reset = __ATTR(reset, 0200, NULL, vcam_reset_store);
 
-static struct attribute *is_cal_attrs[] = {
-    &attr_mode.attr, &attr_blend.attr, &attr_keep_top.attr,
-    &attr_keep_bot.attr, &attr_status.attr, &attr_reset.attr, NULL,
-};
-static struct attribute_group is_cal_attr_group = { .attrs = is_cal_attrs };
+
+
+
+
+
+
+
 
 static int __init is_cal_init(void)
 {
@@ -714,22 +592,13 @@ static int __init is_cal_init(void)
         is_cal_ring_base = NULL;
         return ret;
     }
-    is_cal_kobj = NULL;
-    if (is_cal_kobj) {
-        if (sysfs_create_group(is_cal_kobj, &is_cal_attr_group)) {
-            kobject_put(is_cal_kobj);
-            is_cal_kobj = NULL;
-        }
-    }
+
     return 0;
 }
 
 static void __exit is_cal_exit(void)
 {
-    if (is_cal_kobj) {
-        sysfs_remove_group(is_cal_kobj, &is_cal_attr_group);
-        kobject_put(is_cal_kobj);
-    }
+
     do {} while (0);
     if (is_cal_ring_base) {
         vfree(is_cal_ring_base);

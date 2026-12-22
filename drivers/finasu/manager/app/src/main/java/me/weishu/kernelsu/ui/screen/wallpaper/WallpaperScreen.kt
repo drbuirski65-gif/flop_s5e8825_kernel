@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Opacity
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +46,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
@@ -78,7 +80,6 @@ import me.weishu.kernelsu.ui.LocalUiSkin
 import me.weishu.kernelsu.ui.component.ImageCropPickerHost
 import me.weishu.kernelsu.ui.component.SurfaceImagePickerHost
 import me.weishu.kernelsu.ui.component.material.ExpressiveScaffold
-import me.weishu.kernelsu.ui.component.material.FolkAlertDialog
 import me.weishu.kernelsu.ui.component.material.FolkWallpaperSurface
 import me.weishu.kernelsu.ui.component.material.SegmentedColumn
 import me.weishu.kernelsu.ui.component.material.SegmentedListItem
@@ -364,17 +365,23 @@ fun WallpaperScreen() {
                 dark = CouiTheme.isDark,
             ) {}
         } else {
-            FolkAlertDialog(
-                title = stringResource(R.string.wallpaper_reset_theme),
+            AlertDialog(
                 onDismissRequest = { showResetDialog = false },
-                message = stringResource(R.string.wallpaper_reset_theme_confirm),
-                confirmText = stringResource(R.string.wallpaper_reset_theme),
-                onConfirm = {
-                    showResetDialog = false
-                    resetTheme()
+                title = { Text(stringResource(R.string.wallpaper_reset_theme)) },
+                text = { Text(stringResource(R.string.wallpaper_reset_theme_confirm)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showResetDialog = false
+                        resetTheme()
+                    }) {
+                        Text(stringResource(R.string.wallpaper_reset_theme))
+                    }
                 },
-                destructive = true,
-                dismissText = stringResource(android.R.string.cancel),
+                dismissButton = {
+                    TextButton(onClick = { showResetDialog = false }) {
+                        Text(stringResource(android.R.string.cancel))
+                    }
+                },
             )
         }
     }

@@ -11,7 +11,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.window.DialogProperties
-import me.weishu.kernelsu.ui.theme.FolkShape
 import me.weishu.kernelsu.wallpaper.LocalFolkWallpaperTokens
 
 @Composable
@@ -23,7 +22,7 @@ fun ExpressiveDialog(
     icon: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
-    shape: Shape = FolkShape.Dialog,
+    shape: Shape = MaterialTheme.shapes.extraLarge,
     containerColor: Color = AlertDialogDefaults.containerColor,
     iconContentColor: Color = AlertDialogDefaults.iconContentColor,
     titleContentColor: Color = AlertDialogDefaults.titleContentColor,

@@ -4,8 +4,12 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,7 +29,6 @@ import me.weishu.kernelsu.R
 import me.weishu.kernelsu.data.model.UiSkin
 import me.weishu.kernelsu.ui.LocalUiSkin
 import me.weishu.kernelsu.ui.component.coui.rememberCouiTextStyle
-import me.weishu.kernelsu.ui.component.material.FolkAlertDialog
 import me.weishu.kernelsu.ui.component.material.snapToPercent
 import me.weishu.kernelsu.ui.component.settings.SettingsColumn
 import me.weishu.kernelsu.ui.screen.wallpaper.SurfaceCallbacks
@@ -149,18 +152,22 @@ fun SurfaceOptionsDialog(
         return
     }
 
-    FolkAlertDialog(
-        title = stringResource(descriptor.titleRes),
-        onDismissRequest = onDismiss,
-        confirmText = stringResource(android.R.string.ok),
-        onConfirm = onDismiss,
-        confirmEnabled = !isSaving,
-        busy = isSaving,
-        content = {
+    AlertDialog(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        title = { Text(stringResource(descriptor.titleRes)) },
+        text = {
             if (isSaving) {
                 CircularProgressIndicator()
             } else {
-                SettingsColumn(content = rows)
+                SettingsColumn(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    content = rows,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, enabled = !isSaving) {
+                Text(stringResource(android.R.string.ok))
             }
         },
     )

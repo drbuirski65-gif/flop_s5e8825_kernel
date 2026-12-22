@@ -2,7 +2,6 @@ package me.weishu.kernelsu.ui.component.bottombar.coui
 
 import android.os.Build
 import android.util.Log
-import android.view.HapticFeedbackConstants
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -55,11 +54,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -68,7 +64,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.itos.coui.backdrop.CouiBackdrop
 import com.itos.coui.effect.CouiFloatingRenderer
 import com.itos.coui.effect.CouiFloatingSurface
@@ -90,7 +85,6 @@ import me.weishu.kernelsu.ui.component.bottombar.BadgeTone
 import me.weishu.kernelsu.ui.component.bottombar.BottomBarDestination
 import me.weishu.kernelsu.ui.component.bottombar.NavBadge
 import me.weishu.kernelsu.ui.component.bottombar.NavBarIcon
-import me.weishu.kernelsu.ui.component.bottombar.NavModeConfig
 import me.weishu.kernelsu.ui.component.bottombar.NavigationBadgeState
 import me.weishu.kernelsu.ui.component.bottombar.badgeFor
 import me.weishu.kernelsu.ui.util.useFullFeaturedLayout
@@ -356,9 +350,6 @@ private fun CouiNavRow(
     val selectedColor = (if (dark) Color.White else Color.Black).copy(alpha = 230f / 255f)
     val unselectedColor = (if (dark) Color.White else Color.Black).copy(alpha = 184f / 255f)
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val view = LocalView.current
-    val revision by NavModeConfig.revision.collectAsStateWithLifecycle()
-    val hideLabels = remember(revision) { NavModeConfig.hideLabels }
     var preview by remember { mutableIntStateOf(-1) }
     val latestSelected by rememberUpdatedState(selectedIndex)
     val latestSelect by rememberUpdatedState(onSelect)
@@ -370,42 +361,23 @@ private fun CouiNavRow(
             .height(BarHeight)
             .selectableGroup()
             .onGloballyPositioned { rowCoordinates = it }
-            .pointerInput(destinations.size, rtl, view) {
+            .pointerInput(destinations.size, rtl) {
                 fun indexAt(x: Float): Int {
                     val width = rowCoordinates?.size?.width?.toFloat()?.takeIf { it > 0f } ?: size.width.toFloat()
                     val index = (x * destinations.size / width).toInt().coerceIn(destinations.indices)
                     return if (rtl) destinations.lastIndex - index else index
                 }
-                var downIndex = -1
-                var leftDownItem = false
-                fun updatePreview(index: Int) {
-                    if (index != downIndex) leftDownItem = true
-                    if (index == preview) return
-                    preview = index
-                    if (leftDownItem) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                }
                 detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        val index = indexAt(offset.x)
-                        downIndex = index
-                        leftDownItem = false
-                        preview = index
-                    },
+                    onDragStart = { offset -> preview = indexAt(offset.x) },
                     onDragEnd = {
                         val target = preview
                         preview = -1
-                        downIndex = -1
-                        leftDownItem = false
                         if (target in destinations.indices && target != latestSelected) {
                             latestSelect(destinations[target])
                         }
                     },
-                    onDragCancel = {
-                        preview = -1
-                        downIndex = -1
-                        leftDownItem = false
-                    },
-                    onHorizontalDrag = { change, _ -> updatePreview(indexAt(change.position.x)) },
+                    onDragCancel = { preview = -1 },
+                    onHorizontalDrag = { change, _ -> preview = indexAt(change.position.x) },
                 )
             }
             .padding(horizontal = BarHorizontalPadding),
@@ -416,7 +388,6 @@ private fun CouiNavRow(
             val selected = index == selectedIndex
             val active = index == (if (preview >= 0) preview else selectedIndex)
             val tint = if (active) selectedColor else unselectedColor
-            val label = stringResource(destination.label)
             val interactionSource = remember { MutableInteractionSource() }
             Column(
                 modifier = Modifier
@@ -429,7 +400,6 @@ private fun CouiNavRow(
                         role = Role.Tab,
                         onClick = { onSelect(destination) },
                     )
-                    .then(if (hideLabels) Modifier.semantics { contentDescription = label } else Modifier)
                     .couiNavigationFeedback(dark, interactionSource)
                     .padding(horizontal = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -446,18 +416,16 @@ private fun CouiNavRow(
                         )
                     }
                 }
-                if (!hideLabels) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = label,
-                        color = tint,
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = stringResource(destination.label),
+                    color = tint,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

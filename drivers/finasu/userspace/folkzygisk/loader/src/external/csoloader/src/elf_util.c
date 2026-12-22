@@ -10,8 +10,6 @@
 #include <string.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/mman.h>
-#include <sys/resource.h>
 #include <sys/auxv.h>
 #include <errno.h>
 
@@ -143,79 +141,18 @@ static size_t calculate_valid_symtabs_amount(struct csoloader_elf *img) {
   return count;
 }
 
-#ifndef ALIGN_DOWN
-  #define ALIGN_DOWN(x, a)  ( (x) & ~((a) - 1) )
-#endif
-
-static inline uintptr_t _page_start(uintptr_t addr, size_t page_size) {
-  return ALIGN_DOWN(addr, page_size);
-}
-
-static inline uintptr_t _page_end(uintptr_t addr, size_t page_size) {
-  return ALIGN_DOWN(addr + page_size - 1, page_size);
-}
-
-/* INFO: Reserve size bytes in the highest free place below the stack, so we never take a
-           place the system would later use, which would create a gap, a detection.
-
-         An address given to mmap without MAP_FIXED is only a hint, so we accept only our
-           own, stepping it down one mapping at a time until it is taken, meaning it is free.
-*/
-void *csoloader_reserve_high(size_t size, int prot) {
-  size_t page_size = (size_t)getpagesize();
-  size_t map_size = _page_end(size, page_size);
-  if (map_size == 0) return MAP_FAILED;
-
-  #ifndef __LP64__
-    return mmap(NULL, map_size, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  #else
-    struct rlimit stack_limit;
-    if (getrlimit(RLIMIT_STACK, &stack_limit) == -1 || stack_limit.rlim_cur == RLIM_INFINITY)
-      return MAP_FAILED;
-
-    char here;
-    uintptr_t hint = _page_start((uintptr_t)&here, page_size) - (uintptr_t)stack_limit.rlim_cur;
-
-    /* INFO: The address of a local stands at or above our stack pointer, and our stack can
-               never reach below its own limit: The kernel keeps stack_guard_gap, the gap it
-               enforces between the expanding stack (and other mappings). The default is 256 pages.
-
-        SOURCES:
-        - https://github.com/torvalds/linux/blob/14a5c975b1382225e283c867bb6d173cf90233cc/mm/mmap.c#L955
-    */
-    size_t stack_guard_gap = page_size * 256;
-
-    hint -= stack_guard_gap + map_size;
-
-    /* INFO: To avoid reading /proc/self/maps, which causes detections, and still be able
-                to get a high address, we utilize mmap to probe.
-
-             We start off at a high address, and then we ask the kernel to allocate a VMA there.
-               If the kernel allocates somewhere different from where we wanted (hint), then
-               it is occupied, so we try a bit lower address next, until it gives a VMA
-               exactly where we want. */
-    uintptr_t lowest = 0;
-    while (hint > lowest) {
-      void *base = mmap((void *)hint, map_size, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      if (base == MAP_FAILED) return base;
-
-      if ((uintptr_t)base == hint) return base;
-
-      if (!lowest) lowest = (uintptr_t)base;
-      munmap(base, map_size);
-
-      hint -= map_size;
-    }
-
-    return MAP_FAILED;
-  #endif
-}
-
 void csoloader_elf_destroy(struct csoloader_elf *img) {
   if (!img) return;
 
   if (img->symtabs_) {
-    munmap(img->symtabs_, img->symtabs_count_ * sizeof(ElfW(Sym *)));
+    size_t valid_symtabs_amount = calculate_valid_symtabs_amount(img);
+    if (valid_symtabs_amount > 0) {
+      for (size_t i = 0; i < valid_symtabs_amount; i++) {
+        free(img->symtabs_[i].name);
+      }
+    }
+
+    free(img->symtabs_);
     img->symtabs_ = NULL;
   }
 
@@ -225,7 +162,7 @@ void csoloader_elf_destroy(struct csoloader_elf *img) {
   }
 
   if (img->header) {
-    munmap(img->header, img->size);
+    free(img->header);
     img->header = NULL;
   }
 
@@ -298,11 +235,9 @@ struct csoloader_elf *csoloader_elf_create(const char *elf, void *base) {
     return NULL;
   }
 
-  img->header = (ElfW(Ehdr) *)csoloader_reserve_high(img->size, PROT_READ | PROT_WRITE);
-  if (img->header == MAP_FAILED) {
-    LOGE("Failed to mmap %zu bytes for %s", img->size, img->elf);
-
-    img->header = NULL;
+  img->header = (ElfW(Ehdr) *)malloc(img->size);
+  if (!img->header) {
+    LOGE("Failed to allocate %zu bytes for %s", img->size, img->elf);
 
     close(fd);
     csoloader_elf_destroy(img);
@@ -710,18 +645,16 @@ static bool load_symtabs(struct csoloader_elf *img) {
     return false;
   }
 
-  img->symtabs_count_ = calculate_valid_symtabs_amount(img);
-  if (img->symtabs_count_ == 0) {
+  size_t valid_symtabs_amount = calculate_valid_symtabs_amount(img);
+  if (valid_symtabs_amount == 0) {
     LOGW("No valid symbols (FUNC/OBJECT with size > 0) found in .symtab for %s", img->elf);
 
     return false;
   }
 
-  img->symtabs_ = (ElfW(Sym) **)csoloader_reserve_high(img->symtabs_count_ * sizeof(ElfW(Sym *)), PROT_READ | PROT_WRITE);
-  if (img->symtabs_ == MAP_FAILED) {
-    LOGE("Failed to mmap memory for symtabs array");
-
-    img->symtabs_ = NULL;
+  img->symtabs_ = (struct symtabs *)calloc(valid_symtabs_amount, sizeof(struct symtabs));
+  if (!img->symtabs_) {
+    LOGE("Failed to allocate memory for symtabs array");
 
     return false;
   }
@@ -745,10 +678,24 @@ static bool load_symtabs(struct csoloader_elf *img) {
         continue;
       }
 
-      img->symtabs_[current_valid_index] = current_sym;
+      img->symtabs_[current_valid_index].name = strdup(st_name);
+      if (!img->symtabs_[current_valid_index].name) {
+        LOGE("Failed to duplicate symbol name: %s", st_name);
+
+        for(size_t k = 0; k < current_valid_index; ++k) {
+          free(img->symtabs_[k].name);
+        }
+
+        free(img->symtabs_);
+        img->symtabs_ = NULL;
+
+        return false;
+      }
+
+      img->symtabs_[current_valid_index].sym = current_sym;
 
       current_valid_index++;
-      if (current_valid_index == img->symtabs_count_) break;
+      if (current_valid_index == valid_symtabs_amount) break;
     }
   }
 
@@ -879,7 +826,8 @@ static ElfW(Addr) linear_symbol_lookup_by_prefix(struct csoloader_elf *img, cons
     return 0;
   }
 
-  if (img->symtabs_count_ == 0) {
+  size_t valid_symtabs_amount = calculate_valid_symtabs_amount(img);
+  if (valid_symtabs_amount == 0) {
     LOGW("No valid symbols (FUNC/OBJECT with size > 0) found in .symtab for %s", img->elf);
 
     return 0;
@@ -888,17 +836,20 @@ static ElfW(Addr) linear_symbol_lookup_by_prefix(struct csoloader_elf *img, cons
   size_t prefix_len = strlen(prefix);
   if (prefix_len == 0) return 0;
 
-  for (size_t i = 0; i < img->symtabs_count_; i++) {
-    ElfW(Sym) *sym = img->symtabs_[i];
-
-    const char *name = offsetOf_char(img->header, img->symstr_offset_for_symtab) + sym->st_name;
-    if (sym->st_shndx == SHN_UNDEF || strncmp(name, prefix, prefix_len) != 0)
+  for (size_t i = 0; i < valid_symtabs_amount; i++) {
+    if (!img->symtabs_[i].name || strlen(img->symtabs_[i].name) < prefix_len)
       continue;
 
-    unsigned int type = ELF_ST_TYPE(sym->st_info);
+    if (strncmp(img->symtabs_[i].name, prefix, prefix_len) != 0)
+      continue;
+
+    if (img->symtabs_[i].sym->st_shndx == SHN_UNDEF)
+      continue;
+
+    unsigned int type = ELF_ST_TYPE(img->symtabs_[i].sym->st_info);
     if (sym_type) *sym_type = type;
 
-    return sym->st_value;
+    return img->symtabs_[i].sym->st_value;
   }
 
   return 0;
@@ -1040,15 +991,16 @@ struct sym_info csoloader_elf_get_symbol(struct csoloader_elf *img, uintptr_t ad
     };
   }
 
-  if (img->symtabs_count_ == 0) {
+  size_t valid_symtabs_amount = calculate_valid_symtabs_amount(img);
+  if (valid_symtabs_amount == 0) {
     return (struct sym_info) {
       .name = NULL,
       .address = 0
     };
   }
 
-  for (size_t i = 0; i < img->symtabs_count_; i++) {
-    ElfW(Sym) *sym = img->symtabs_[i];
+  for (size_t i = 0; i < valid_symtabs_amount; i++) {
+    ElfW(Sym) *sym = img->symtabs_[i].sym;
     if (!sym || sym->st_value == 0 || sym->st_size == 0) continue;
 
     ElfW(Addr) sym_start = (ElfW(Addr))((uintptr_t)img->base + sym->st_value - img->bias);
@@ -1056,7 +1008,7 @@ struct sym_info csoloader_elf_get_symbol(struct csoloader_elf *img, uintptr_t ad
 
     if (addr >= sym_start && addr < sym_end) {
       return (struct sym_info) {
-        .name = offsetOf_char(img->header, img->symstr_offset_for_symtab) + sym->st_name,
+        .name = img->symtabs_[i].name,
         .address = sym_start
       };
     }

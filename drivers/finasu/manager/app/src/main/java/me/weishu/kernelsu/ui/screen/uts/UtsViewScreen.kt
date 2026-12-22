@@ -21,11 +21,13 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
@@ -52,7 +54,6 @@ import me.weishu.kernelsu.data.uts.UtsViewStatus
 import me.weishu.kernelsu.ui.LocalUiSkin
 import me.weishu.kernelsu.ui.component.kernel.BootSlotSource
 import me.weishu.kernelsu.ui.component.material.ExpressiveScaffold
-import me.weishu.kernelsu.ui.component.material.FolkAlertDialog
 import me.weishu.kernelsu.ui.component.material.SegmentedColumn
 import me.weishu.kernelsu.ui.component.material.SegmentedListItem
 import me.weishu.kernelsu.ui.component.material.SegmentedRadioItem
@@ -158,51 +159,71 @@ fun UtsViewScreen() {
 
     if (confirmDelete) {
         val susfsProvider = provider == "susfs"
-        FolkAlertDialog(
-            title = stringResource(
-                if (susfsProvider) R.string.uts_view_delete_uts_title else R.string.uts_view_delete_title,
-            ),
+        AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            message = stringResource(
-                if (susfsProvider) R.string.uts_view_delete_uts_message else R.string.uts_view_delete_message,
-            ),
-            confirmText = stringResource(
-                if (susfsProvider) R.string.uts_view_delete_uts_settings else R.string.uts_view_delete,
-            ),
-            onConfirm = {
-                confirmDelete = false
-                viewModel.clear()
+            title = {
+                Text(stringResource(
+                    if (susfsProvider) R.string.uts_view_delete_uts_title else R.string.uts_view_delete_title,
+                ))
             },
-            destructive = true,
-            dismissText = stringResource(android.R.string.cancel),
+            text = {
+                Text(stringResource(
+                    if (susfsProvider) R.string.uts_view_delete_uts_message else R.string.uts_view_delete_message,
+                ))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    viewModel.clear()
+                }) {
+                    Text(stringResource(
+                        if (susfsProvider) R.string.uts_view_delete_uts_settings else R.string.uts_view_delete,
+                    ))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
         )
     }
 
     if (confirmTakeOver) {
-        FolkAlertDialog(
-            title = stringResource(R.string.uts_view_take_over_title),
+        AlertDialog(
             onDismissRequest = { confirmTakeOver = false },
-            message = stringResource(R.string.uts_view_take_over_message),
-            confirmText = stringResource(R.string.uts_view_take_over),
-            onConfirm = {
-                confirmTakeOver = false
-                viewModel.takeOver()
+            title = { Text(stringResource(R.string.uts_view_take_over_title)) },
+            text = { Text(stringResource(R.string.uts_view_take_over_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmTakeOver = false
+                    viewModel.takeOver()
+                }) { Text(stringResource(R.string.uts_view_take_over)) }
             },
-            dismissText = stringResource(android.R.string.cancel),
+            dismissButton = {
+                TextButton(onClick = { confirmTakeOver = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
         )
     }
 
     if (confirmGlobal) {
-        FolkAlertDialog(
-            title = stringResource(R.string.uts_view_global_confirm_title),
+        AlertDialog(
             onDismissRequest = { confirmGlobal = false },
-            message = stringResource(R.string.uts_view_global_confirm_message),
-            confirmText = stringResource(R.string.uts_view_global_enable),
-            onConfirm = {
-                confirmGlobal = false
-                viewModel.setGlobalMode(true)
+            title = { Text(stringResource(R.string.uts_view_global_confirm_title)) },
+            text = { Text(stringResource(R.string.uts_view_global_confirm_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmGlobal = false
+                    viewModel.setGlobalMode(true)
+                }) { Text(stringResource(R.string.uts_view_global_enable)) }
             },
-            dismissText = stringResource(android.R.string.cancel),
+            dismissButton = {
+                TextButton(onClick = { confirmGlobal = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
         )
     }
 

@@ -38,6 +38,8 @@ import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -95,7 +97,6 @@ import me.weishu.kernelsu.ui.component.card.FolkCardFrame
 import me.weishu.kernelsu.ui.component.card.cardSurfaceOpacity
 import me.weishu.kernelsu.ui.component.material.ExpressiveScaffold
 import me.weishu.kernelsu.ui.component.material.ExpressiveSwitch
-import me.weishu.kernelsu.ui.component.material.FolkAlertDialog
 import me.weishu.kernelsu.ui.component.material.FolkFilledTonalButton
 import me.weishu.kernelsu.ui.component.material.FolkSmallExtendedFloatingActionButton
 import me.weishu.kernelsu.ui.component.material.FolkTextButton
@@ -328,14 +329,23 @@ private fun KernelModuleScreenMaterial(
         )
     }
     state.confirmRemove?.let { module ->
-        FolkAlertDialog(
-            title = stringResource(R.string.kernel_modules_remove_title, module.name),
+        AlertDialog(
             onDismissRequest = actions.onDismissRemove,
-            message = stringResource(R.string.kernel_modules_remove_body),
-            confirmText = stringResource(R.string.kernel_modules_remove),
-            onConfirm = actions.onConfirmRemove,
-            destructive = true,
-            dismissText = stringResource(android.R.string.cancel),
+            title = { Text(stringResource(R.string.kernel_modules_remove_title, module.name)) },
+            text = { Text(stringResource(R.string.kernel_modules_remove_body)) },
+            confirmButton = {
+                FolkTextButton(
+                    onClick = actions.onConfirmRemove,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text(stringResource(R.string.kernel_modules_remove))
+                }
+            },
+            dismissButton = {
+                FolkTextButton(onClick = actions.onDismissRemove) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
         )
     }
 }

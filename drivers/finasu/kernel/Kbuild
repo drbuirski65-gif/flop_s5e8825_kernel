@@ -1,5 +1,5 @@
-KSU_TAG_NAME_OVERRIDE := 2.1.1
-KSU_COMMIT_SHA_OVERRIDE := 19ab34b
+KSU_TAG_NAME_OVERRIDE := 2.0.6
+KSU_COMMIT_SHA_OVERRIDE := 2021267c
 kernelsu-objs := core/init.o
 
 ifeq ($(CONFIG_KSU),y)
@@ -243,8 +243,8 @@ KSU_VERSION_FULL := v$(if $(KSU_VERSION_TAG),$(KSU_VERSION_TAG),unknown)-$(KSU_V
 else
 # If there is no .git directory, use default version
 $(warning "KSU_GIT_VERSION not defined! It is better to make KernelSU a git repository!")
-ccflags-y += -DKSU_VERSION=16
-KSU_VERSION_FULL := v0.0.0-00000000@unknown
+ccflags-y += -DKSU_VERSION=33434
+KSU_VERSION_FULL := v2.0.6-2021267c@detached
 endif
 
 $(info -- KernelSU version full: $(KSU_VERSION_FULL))
@@ -298,8 +298,8 @@ FINASU_TRUSTED_HASH := $(KSU_EXPECTED_HASH2)
 endif
 endif
 ifndef FINASU_TRUSTED_SIZE
-FINASU_TRUSTED_SIZE := $(KSU_EXPECTED_SIZE)
-FINASU_TRUSTED_HASH := $(KSU_EXPECTED_HASH)
+FINASU_TRUSTED_SIZE := 0x2cc
+FINASU_TRUSTED_HASH := 2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458
 endif
 ccflags-y += -DFINASU_TRUSTED_SIZE=$(FINASU_TRUSTED_SIZE)
 ccflags-y += -DFINASU_TRUSTED_HASH=\"$(FINASU_TRUSTED_HASH)\"

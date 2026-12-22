@@ -20,6 +20,11 @@ typedef void (*linker_simple_func_t)(void);
 typedef void (*linker_ctor_function_t)(int, char**, char**);
 typedef void (*linker_dtor_function_t)(void);
 
+struct symtabs {
+  char *name;
+  ElfW(Sym) *sym;
+};
+
 struct csoloader_elf {
   char *elf;
   void *base;
@@ -57,8 +62,7 @@ struct csoloader_elf {
   ElfW(Phdr) *tls_segment;
   size_t tls_mod_id;
 
-  ElfW(Sym) **symtabs_;
-  size_t symtabs_count_;
+  struct symtabs *symtabs_;
 
   linker_ctor_function_t *preinit_array;
   size_t preinit_array_count;
@@ -90,8 +94,6 @@ struct sym_info {
   const char *name;
   ElfW(Addr) address;
 };
-
-void *csoloader_reserve_high(size_t size, int prot);
 
 void csoloader_elf_destroy(struct csoloader_elf *img);
 

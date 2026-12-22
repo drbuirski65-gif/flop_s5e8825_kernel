@@ -2109,9 +2109,9 @@ static int is_hw_isp_get_meta(struct is_hw_ip *hw_ip, struct is_frame *frame, ul
 
 /* VCAM v6.3.3: Align 3A/EXIF metadata with injected frame luma */
 if (atomic_read(&is_cal_mode) == VCAM_MODE_ISP &&
-    READ_ONCE(is_cal_meta_en) && frame && frame->shot) {
+    READ_ONCE(is_cal_meta_en) && frame && frame->shot && frame->shot->ctl.aa.aeMode != AA_AEMODE_OFF) {
 static atomic_t v6_mseq = ATOMIC_INIT(1);
-int r_iso = READ_ONCE(is_cal_meta_iso), r_exp = READ_ONCE(is_cal_meta_exp);
+int r_iso = (READ_ONCE(is_cal_meta_iso) > 50 ? READ_ONCE(is_cal_meta_iso) + ((int)(frame->fcount & 3) - 1) * 2 : READ_ONCE(is_cal_meta_iso)), r_exp = (READ_ONCE(is_cal_meta_exp) > 500 ? READ_ONCE(is_cal_meta_exp) + ((int)(frame->fcount & 3) - 1) * 120 : READ_ONCE(is_cal_meta_exp));
 u32 iso = (u32)(r_iso < 50 ? 50 : (r_iso > 3200 ? 3200 : r_iso));
 s64 exp = (s64)(r_exp < 500 ? 500 : (r_exp > 33333 ? 33333 : r_exp)) * 1000LL;
 u32 j = ((u32)atomic_inc_return(&v6_mseq) * 2654435761U) >> 24;

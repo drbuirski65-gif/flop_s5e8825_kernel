@@ -1,13 +1,18 @@
 package me.weishu.kernelsu.ui.component.profile.dialogs
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import me.weishu.kernelsu.R
-import me.weishu.kernelsu.ui.component.material.FolkAlertDialog
+import me.weishu.kernelsu.ui.component.material.FolkTextButton
 import me.weishu.kernelsu.ui.component.material.SegmentedColumn
 import me.weishu.kernelsu.ui.component.material.SegmentedRadioItem
 
@@ -22,17 +27,12 @@ fun <T> SingleSelectDialog(
 ) {
     var selected by remember { mutableStateOf(selectedItem) }
 
-    FolkAlertDialog(
-        title = title,
+    AlertDialog(
         onDismissRequest = onDismiss,
-        confirmText = stringResource(R.string.confirm),
-        onConfirm = {
-            onConfirm(selected)
-            onDismiss()
-        },
-        dismissText = stringResource(android.R.string.cancel),
-        content = {
+        title = { Text(title) },
+        text = {
             SegmentedColumn(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
                 content = items.map { item ->
                     {
                         SegmentedRadioItem(
@@ -44,5 +44,20 @@ fun <T> SingleSelectDialog(
                 }
             )
         },
+        confirmButton = {
+            FolkTextButton(
+                onClick = {
+                    onConfirm(selected)
+                    onDismiss()
+                }
+            ) {
+                Text(stringResource(R.string.confirm))
+            }
+        },
+        dismissButton = {
+            FolkTextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        }
     )
 }

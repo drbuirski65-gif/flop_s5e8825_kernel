@@ -1,5 +1,6 @@
 package me.weishu.kernelsu.ui.component.uninstalldialog
 
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -9,7 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import me.weishu.kernelsu.R
 import me.weishu.kernelsu.ui.component.dialog.rememberConfirmDialog
-import me.weishu.kernelsu.ui.component.material.FolkAlertDialog
+import me.weishu.kernelsu.ui.component.material.FolkTextButton
 import me.weishu.kernelsu.ui.component.material.SegmentedColumn
 import me.weishu.kernelsu.ui.component.material.SegmentedListItem
 import me.weishu.kernelsu.ui.navigation3.LocalNavigator
@@ -42,11 +43,10 @@ fun UninstallDialogMaterial(
     }
 
     if (show) {
-        FolkAlertDialog(
-            title = stringResource(R.string.settings_uninstall),
+        AlertDialog(
             onDismissRequest = onDismissRequest,
-            dismissText = stringResource(android.R.string.cancel),
-            content = {
+            title = { Text(stringResource(R.string.settings_uninstall)) },
+            text = {
                 SegmentedColumn(
                     modifier = Modifier,
                     content = options.map { type ->
@@ -69,6 +69,11 @@ fun UninstallDialogMaterial(
                     }
                 )
             },
+            confirmButton = {
+                FolkTextButton(onClick = onDismissRequest) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            }
         )
     }
 
