@@ -20,11 +20,11 @@
 #include <linux/dma-mapping.h>
 #include <linux/exynos_is_cal.h>
 
-struct vcam_map_ctx {
+struct s5e8825_cal_map_ctx {
     void *vaddr;
 };
 
-static void *vcam_dbuf_vmap(struct dma_buf *dbuf, struct vcam_map_ctx *ctx)
+static void *s5e8825_cal_dbuf_vmap(struct dma_buf *dbuf, struct s5e8825_cal_map_ctx *ctx)
 {
     ctx->vaddr = NULL;
     if (!dbuf) {
@@ -38,7 +38,7 @@ static void *vcam_dbuf_vmap(struct dma_buf *dbuf, struct vcam_map_ctx *ctx)
     return ctx->vaddr;
 }
 
-static void vcam_dbuf_vunmap(struct dma_buf *dbuf, struct vcam_map_ctx *ctx)
+static void s5e8825_cal_dbuf_vunmap(struct dma_buf *dbuf, struct s5e8825_cal_map_ctx *ctx)
 {
     if (dbuf && ctx->vaddr) {
         dma_buf_vunmap(dbuf, ctx->vaddr);
@@ -46,11 +46,11 @@ static void vcam_dbuf_vunmap(struct dma_buf *dbuf, struct vcam_map_ctx *ctx)
     }
 }
 
-atomic_t is_cal_mode = ATOMIC_INIT(VCAM_MODE_OFF);
+atomic_t is_cal_mode = ATOMIC_INIT(S5E8825_CAL_MODE_OFF);
 EXPORT_SYMBOL_GPL(is_cal_mode);
 
 static void *is_cal_ring_base;
-static atomic_t vcam_active_slot = ATOMIC_INIT(-1);
+static atomic_t s5e8825_cal_active_slot = ATOMIC_INIT(-1);
 static atomic_t is_cal_sensor_blend = ATOMIC_INIT(0);
 static atomic_t is_cal_keep_top = ATOMIC_INIT(0);
 static atomic_t is_cal_keep_bot = ATOMIC_INIT(0);
@@ -81,7 +81,7 @@ static atomic_t matched_lvl = ATOMIC_INIT(-1);
 
 static inline u8 *is_cal_slot_ptr(int slot)
 {
-    return (u8 *)is_cal_ring_base + ((size_t)slot * VCAM_V6_SLOT_SIZE);
+    return (u8 *)is_cal_ring_base + ((size_t)slot * S5E8825_IS_CAL_SLOT_SIZE);
 }
 
 void is_cal_record_geom(u32 w, u32 h, u32 stride,
@@ -100,11 +100,11 @@ static bool is_cal_level_ok(const struct is_cal_level *lv)
 {
     u64 end_off;
 
-    if (!lv->valid || lv->payload_len == 0 || lv->data_off < VCAM_V6_HDR_PAD) {
+    if (!lv->valid || lv->payload_len == 0 || lv->data_off < S5E8825_IS_CAL_HDR_PAD) {
         return false;
     }
     end_off = (u64)lv->data_off + (u64)lv->payload_len;
-    return end_off <= VCAM_V6_SLOT_SIZE;
+    return end_off <= S5E8825_IS_CAL_SLOT_SIZE;
 }
 
 static void copy_row_with_sensor_noise(u8 *dst, const u8 *src, size_t len, int blend)
@@ -154,7 +154,7 @@ static int pick_isp_level(const struct is_cal_slot_hdr *hdr,
                           size_t buf_size, u32 active_w, u32 active_h)
 {
     u32 i;
-    u32 n = min_t(u32, hdr->num_levels, VCAM_V6_MAX_LEVELS);
+    u32 n = min_t(u32, hdr->num_levels, S5E8825_IS_CAL_MAX_LEVELS);
     int best = -1;
     size_t best_diff = (size_t)-1;
     int fallback = -1;
@@ -163,7 +163,7 @@ static int pick_isp_level(const struct is_cal_slot_hdr *hdr,
     for (i = 0; i < n; i++) {
         const struct is_cal_level *lv = &hdr->levels[i];
 
-        if (!is_cal_level_ok(lv) || lv->mode != VCAM_MODE_ISP) {
+        if (!is_cal_level_ok(lv) || lv->mode != S5E8825_CAL_MODE_ISP) {
             continue;
         }
         if (active_w > 0 && active_h > 0 &&
@@ -203,24 +203,24 @@ int is_cal_apply_csi(void *kvaddr, dma_addr_t dvaddr,
 
     is_cal_record_geom(active_w, active_h, active_stride,
                             active_fourcc, buf_size, kvaddr != NULL);
-    if (atomic_read(&is_cal_mode) != VCAM_MODE_ISP) {
+    if (atomic_read(&is_cal_mode) != S5E8825_CAL_MODE_ISP) {
         return -EAGAIN;
     }
     if (!is_cal_ring_base || !kvaddr || buf_size == 0) {
         atomic64_inc(&stat_skips_null);
         return -EINVAL;
     }
-    slot = atomic_read(&vcam_active_slot);
-    if (slot < 0 || slot >= (int)VCAM_V6_NUM_SLOTS) {
+    slot = atomic_read(&s5e8825_cal_active_slot);
+    if (slot < 0 || slot >= (int)S5E8825_IS_CAL_NUM_SLOTS) {
         return -ENODATA;
     }
     smp_rmb();
     slot_base = is_cal_slot_ptr(slot);
     hdr = (const struct is_cal_slot_hdr *)slot_base;
-    if (hdr->magic != VCAM_V6_MAGIC || hdr->version != VCAM_V6_VERSION) {
+    if (hdr->magic != S5E8825_IS_CAL_MAGIC || hdr->version != S5E8825_IS_CAL_VERSION) {
         return -EINVAL;
     }
-    if (hdr->mode != VCAM_MODE_ISP) {
+    if (hdr->mode != S5E8825_CAL_MODE_ISP) {
         atomic64_inc(&stat_skips_mode);
         return -EAGAIN;
     }
@@ -288,14 +288,14 @@ static int pick_vb2_level(const struct is_cal_slot_hdr *hdr,
                           bool is_2plane, size_t p0_sz, size_t p1_sz)
 {
     u32 i;
-    u32 n = min_t(u32, hdr->num_levels, VCAM_V6_MAX_LEVELS);
+    u32 n = min_t(u32, hdr->num_levels, S5E8825_IS_CAL_MAX_LEVELS);
     int best = -1;
     size_t best_diff = (size_t)-1;
 
     for (i = 0; i < n; i++) {
         const struct is_cal_level *lv = &hdr->levels[i];
 
-        if (!is_cal_level_ok(lv) || lv->mode != VCAM_MODE_V4L2) {
+        if (!is_cal_level_ok(lv) || lv->mode != S5E8825_CAL_MODE_V4L2) {
             continue;
         }
         if (!lv->y_len || !lv->uv_len ||
@@ -335,8 +335,8 @@ void is_cal_apply_vb2(unsigned int num_planes,
     const struct is_cal_level *lv;
     const u8 *src_y;
     const u8 *src_uv;
-    struct vcam_map_ctx m0;
-    struct vcam_map_ctx m1;
+    struct s5e8825_cal_map_ctx m0;
+    struct s5e8825_cal_map_ctx m1;
     void *v0 = NULL;
     void *v1 = NULL;
     bool is_2plane_buf;
@@ -345,7 +345,7 @@ void is_cal_apply_vb2(unsigned int num_planes,
         return;
     }
     mode = atomic_read(&is_cal_mode);
-    if (mode == VCAM_MODE_ISP) {
+    if (mode == S5E8825_CAL_MODE_ISP) {
         return;
     }
     if (p0_sz >= 65536U) {
@@ -353,20 +353,20 @@ void is_cal_apply_vb2(unsigned int num_planes,
         atomic_set(&v4l2_p0_sz, (int)p0_sz);
         atomic_set(&v4l2_p1_sz, (int)p1_sz);
     }
-    if (mode != VCAM_MODE_V4L2 || !is_cal_ring_base) {
+    if (mode != S5E8825_CAL_MODE_V4L2 || !is_cal_ring_base) {
         return;
     }
-    slot = atomic_read(&vcam_active_slot);
-    if (slot < 0 || slot >= (int)VCAM_V6_NUM_SLOTS) {
+    slot = atomic_read(&s5e8825_cal_active_slot);
+    if (slot < 0 || slot >= (int)S5E8825_IS_CAL_NUM_SLOTS) {
         return;
     }
     smp_rmb();
     slot_base = is_cal_slot_ptr(slot);
     hdr = (const struct is_cal_slot_hdr *)slot_base;
-    if (hdr->magic != VCAM_V6_MAGIC || hdr->version != VCAM_V6_VERSION) {
+    if (hdr->magic != S5E8825_IS_CAL_MAGIC || hdr->version != S5E8825_IS_CAL_VERSION) {
         return;
     }
-    if (hdr->mode != VCAM_MODE_V4L2) {
+    if (hdr->mode != S5E8825_CAL_MODE_V4L2) {
         atomic64_inc(&stat_skips_mode);
         return;
     }
@@ -383,13 +383,13 @@ void is_cal_apply_vb2(unsigned int num_planes,
     if (is_2plane_buf) {
         if (db0) {
             dma_buf_begin_cpu_access(db0, DMA_BIDIRECTIONAL);
-            v0 = vcam_dbuf_vmap(db0, &m0);
+            v0 = s5e8825_cal_dbuf_vmap(db0, &m0);
         } else {
             v0 = p0_vaddr;
         }
         if (db1) {
             dma_buf_begin_cpu_access(db1, DMA_BIDIRECTIONAL);
-            v1 = vcam_dbuf_vmap(db1, &m1);
+            v1 = s5e8825_cal_dbuf_vmap(db1, &m1);
         } else {
             v1 = p1_vaddr;
         }
@@ -405,17 +405,17 @@ void is_cal_apply_vb2(unsigned int num_planes,
             atomic64_inc(&stat_skips_null);
         }
         if (db1) {
-            vcam_dbuf_vunmap(db1, &m1);
+            s5e8825_cal_dbuf_vunmap(db1, &m1);
             dma_buf_end_cpu_access(db1, DMA_BIDIRECTIONAL);
         }
         if (db0) {
-            vcam_dbuf_vunmap(db0, &m0);
+            s5e8825_cal_dbuf_vunmap(db0, &m0);
             dma_buf_end_cpu_access(db0, DMA_BIDIRECTIONAL);
         }
     } else {
         if (db0) {
             dma_buf_begin_cpu_access(db0, DMA_BIDIRECTIONAL);
-            v0 = vcam_dbuf_vmap(db0, &m0);
+            v0 = s5e8825_cal_dbuf_vmap(db0, &m0);
         } else {
             v0 = p0_vaddr;
         }
@@ -430,7 +430,7 @@ void is_cal_apply_vb2(unsigned int num_planes,
             atomic64_inc(&stat_skips_null);
         }
         if (db0) {
-            vcam_dbuf_vunmap(db0, &m0);
+            s5e8825_cal_dbuf_vunmap(db0, &m0);
             dma_buf_end_cpu_access(db0, DMA_BIDIRECTIONAL);
         }
     }
@@ -444,7 +444,7 @@ static int is_cal_mmap(struct file *filp, struct vm_area_struct *vma)
     if (!is_cal_ring_base) {
         return -ENOMEM;
     }
-    if (size > VCAM_V6_RING_TOTAL) {
+    if (size > S5E8825_IS_CAL_RING_TOTAL) {
         return -EINVAL;
     }
     return remap_vmalloc_range(vma, is_cal_ring_base, vma->vm_pgoff);
@@ -461,11 +461,11 @@ static ssize_t is_cal_write(struct file *filp, const char __user *buf,
     if (copy_from_user(&slot, buf, sizeof(u32))) {
         return -EFAULT;
     }
-    if (slot >= VCAM_V6_NUM_SLOTS) {
+    if (slot >= S5E8825_IS_CAL_NUM_SLOTS) {
         return -EINVAL;
     }
     smp_wmb();
-    atomic_set(&vcam_active_slot, (int)slot);
+    atomic_set(&s5e8825_cal_active_slot, (int)slot);
     atomic64_inc(&stat_pushed);
     return sizeof(u32);
 }
@@ -502,7 +502,7 @@ static long is_cal_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
     int val;
     if (cmd == IS_CAL_IOC_GET_STATS) {
         struct is_cal_stats st = {
-            .active_slot  = atomic_read(&vcam_active_slot),
+            .active_slot  = atomic_read(&s5e8825_cal_active_slot),
             .mode         = atomic_read(&is_cal_mode),
             .p2_flags     = READ_ONCE(is_cal_flags),
             .meta_en      = READ_ONCE(is_cal_meta_en),
@@ -582,7 +582,7 @@ static int __init is_cal_init(void)
 {
     int ret;
 
-    is_cal_ring_base = vmalloc_user(VCAM_V6_RING_TOTAL);
+    is_cal_ring_base = vmalloc_user(S5E8825_IS_CAL_RING_TOTAL);
     if (!is_cal_ring_base) {
         return -ENOMEM;
     }
@@ -609,4 +609,4 @@ static void __exit is_cal_exit(void)
 module_init(is_cal_init);
 module_exit(is_cal_exit);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("VCAM v6.1 Stealth Pyramid + Sensor Blend Core");
+MODULE_DESCRIPTION("S5E8825_CAL v6.1 Stealth Pyramid + Sensor Blend Core");

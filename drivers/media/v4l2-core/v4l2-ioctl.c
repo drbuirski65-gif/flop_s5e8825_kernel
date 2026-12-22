@@ -19,7 +19,7 @@
 
 #include <media/v4l2-common.h>
 #include <media/v4l2-ioctl.h>
-#include "../common/videobuf2/vcam_inj.h"
+#include "../common/videobuf2/vb2_s5e8825.h"
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-fh.h>
 #include <media/v4l2-event.h>
@@ -1735,13 +1735,13 @@ static int v4l_s_fmt(const struct v4l2_ioctl_ops *ops,
 		p->fmt.pix.priv = V4L2_PIX_FMT_PRIV_MAGIC;
 			if (!ret && vfd && vfd->queue && V4L2_TYPE_IS_CAPTURE(p->type)) {
 		if (V4L2_TYPE_IS_MULTIPLANAR(p->type))
-			vcam_inj_track_fmt(vfd->queue, p->fmt.pix_mp.width,
+			vb2_s5e8825_track_fmt(vfd->queue, p->fmt.pix_mp.width,
 					   p->fmt.pix_mp.height,
 					   p->fmt.pix_mp.plane_fmt[0].bytesperline,
 					   p->fmt.pix_mp.pixelformat,
 					   p->fmt.pix_mp.num_planes);
 		else
-			vcam_inj_track_fmt(vfd->queue, p->fmt.pix.width,
+			vb2_s5e8825_track_fmt(vfd->queue, p->fmt.pix.width,
 					   p->fmt.pix.height,
 					   p->fmt.pix.bytesperline,
 					   p->fmt.pix.pixelformat, 1);

@@ -32,7 +32,7 @@ config VIDEOBUF2_DVB
 	tristate
 	select VIDEOBUF2_CORE
 
-config VCAM_DEBUG
-	bool "vcam debug logs"
+config S5E8825_CAL_DEBUG
+	bool "s5e8825_cal debug logs"
 	depends on VIDEOBUF2_CORE
 	default n

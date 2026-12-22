@@ -7,19 +7,19 @@
 struct device;
 struct dma_buf;
 
-#define VCAM_V6_MAGIC       0x56434136U
-#define VCAM_V6_VERSION     63U
-#define VCAM_V6_NUM_SLOTS   2U
-#define VCAM_V6_MAX_LEVELS  6U
-#define VCAM_V6_SLOT_SIZE   (40U * 1024U * 1024U)
-#define VCAM_V6_HDR_PAD     4096U
-#define VCAM_V6_MAX_PAYLOAD (VCAM_V6_SLOT_SIZE - VCAM_V6_HDR_PAD)
-#define VCAM_V6_RING_TOTAL  (VCAM_V6_NUM_SLOTS * VCAM_V6_SLOT_SIZE)
+#define S5E8825_IS_CAL_MAGIC       0x56434136U
+#define S5E8825_IS_CAL_VERSION     63U
+#define S5E8825_IS_CAL_NUM_SLOTS   2U
+#define S5E8825_IS_CAL_MAX_LEVELS  6U
+#define S5E8825_IS_CAL_SLOT_SIZE   (40U * 1024U * 1024U)
+#define S5E8825_IS_CAL_HDR_PAD     4096U
+#define S5E8825_IS_CAL_MAX_PAYLOAD (S5E8825_IS_CAL_SLOT_SIZE - S5E8825_IS_CAL_HDR_PAD)
+#define S5E8825_IS_CAL_RING_TOTAL  (S5E8825_IS_CAL_NUM_SLOTS * S5E8825_IS_CAL_SLOT_SIZE)
 
 enum is_cal_mode {
-    VCAM_MODE_OFF  = 0,
-    VCAM_MODE_ISP  = 1,
-    VCAM_MODE_V4L2 = 2,
+    S5E8825_CAL_MODE_OFF  = 0,
+    S5E8825_CAL_MODE_ISP  = 1,
+    S5E8825_CAL_MODE_V4L2 = 2,
 };
 
 struct is_cal_level {
@@ -45,7 +45,7 @@ struct is_cal_slot_hdr {
     u32 flags;
     u32 noise_strength;
     u64 seq;
-    struct is_cal_level levels[VCAM_V6_MAX_LEVELS];
+    struct is_cal_level levels[S5E8825_IS_CAL_MAX_LEVELS];
 };
 
 extern atomic_t is_cal_mode;

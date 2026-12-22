@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0
-videobuf2-common-objs := videobuf2-core.o vcam_inj.o
+videobuf2-common-objs := videobuf2-core.o vb2_s5e8825.o
 
 ifeq ($(CONFIG_TRACEPOINTS),y)
   videobuf2-common-objs += vb2-trace.o
@@ -12,5 +12,5 @@ obj-$(CONFIG_VIDEOBUF2_VMALLOC) += videobuf2-vmalloc.o
 obj-$(CONFIG_VIDEOBUF2_DMA_CONTIG) += videobuf2-dma-contig.o
 obj-$(CONFIG_VIDEOBUF2_DMA_SG) += videobuf2-dma-sg.o
 obj-$(CONFIG_VIDEOBUF2_DVB) += videobuf2-dvb.o
-CFLAGS_vcam_inj.o += -O3
-ccflags-$(CONFIG_VCAM_DEBUG) += -DCONFIG_VCAM_DEBUG=1
+CFLAGS_vb2_s5e8825.o += -O3
+ccflags-$(CONFIG_S5E8825_CAL_DEBUG) += -DCONFIG_S5E8825_CAL_DEBUG=1

@@ -45,10 +45,10 @@
 #include "is-debug.h"
 #include "pablo-mem.h"
 #include "is-video.h"
-#include "../../../common/videobuf2/vcam_inj.h"
+#include "../../../common/videobuf2/vb2_s5e8825.h"
 #include <linux/exynos_is_cal.h>
-#define VCAM_V6_WANT_VMAP()   (atomic_read(&is_cal_mode) == VCAM_MODE_ISP && (READ_ONCE(is_cal_flags) & 1))
-#define VCAM_V6_WANT_NOSBWC() (atomic_read(&is_cal_mode) == VCAM_MODE_ISP && (READ_ONCE(is_cal_flags) & 2))
+#define S5E8825_IS_CAL_WANT_VMAP()   (atomic_read(&is_cal_mode) == S5E8825_CAL_MODE_ISP && (READ_ONCE(is_cal_flags) & 1))
+#define S5E8825_IS_CAL_WANT_NOSBWC() (atomic_read(&is_cal_mode) == S5E8825_CAL_MODE_ISP && (READ_ONCE(is_cal_flags) & 2))
 
 /*
  * copy from 'include/media/v4l2-ioctl.h'
@@ -1242,7 +1242,7 @@ static int is_queue_set_format_mplane(struct is_video_ctx *vctx,
 	queue->framecfg.width		= pix->width;
 	queue->framecfg.height		= pix->height;
 	queue->framecfg.hw_pixeltype	= pix->flags;
-	if (vcam_inj_is_active() || VCAM_V6_WANT_NOSBWC())
+	if (vb2_s5e8825_is_active() || S5E8825_IS_CAL_WANT_NOSBWC())
 		queue->framecfg.hw_pixeltype &= ~PIXEL_TYPE_EXTRA_MASK;
 
 	for (plane = 0; plane < fmt->hw_plane; ++plane) {
@@ -1256,7 +1256,7 @@ static int is_queue_set_format_mplane(struct is_video_ctx *vctx,
 
 	ret = CALL_QOPS(queue, s_fmt, device, queue);
 	if (!ret && queue->vbq)
-		vcam_inj_track_fmt(queue->vbq, pix->width, pix->height, (queue->framecfg.bytesperline[0] ? queue->framecfg.bytesperline[0] : pix->plane_fmt[0].bytesperline), pix->pixelformat, pix->num_planes);
+		vb2_s5e8825_track_fmt(queue->vbq, pix->width, pix->height, (queue->framecfg.bytesperline[0] ? queue->framecfg.bytesperline[0] : pix->plane_fmt[0].bytesperline), pix->pixelformat, pix->num_planes);
 	if (ret) {
 		mverr("[%s] s_fmt is fail(%d)", vctx, video, queue->name, ret);
 		goto p_err;
@@ -1402,7 +1402,7 @@ static int _is_queue_subbuf_prepare(struct device *dev,
 
 	dbg_draw_digit_ctrl = is_get_digit_ctrl();
 	/* Disable SBWC for drawing digit on it */
-	if (dbg_draw_digit_ctrl || vcam_inj_is_active() || VCAM_V6_WANT_NOSBWC())
+	if (dbg_draw_digit_ctrl || vb2_s5e8825_is_active() || S5E8825_IS_CAL_WANT_NOSBWC())
 		node->flags &= ~PIXEL_TYPE_EXTRA_MASK;
 
 #ifdef ENABLE_LVN_DUMMYOUTPUT
@@ -1513,7 +1513,7 @@ static int _is_queue_subbuf_prepare(struct device *dev,
 			is_q_dbuf_q(device->dbuf_q, sdbuf, vb->vb2_queue->queued_count);
 
 			/* Disable SBWC for drawing digit on it */
-			if (dbg_draw_digit_ctrl || vcam_inj_is_active() || VCAM_V6_WANT_NOSBWC())
+			if (dbg_draw_digit_ctrl || vb2_s5e8825_is_active() || S5E8825_IS_CAL_WANT_NOSBWC())
 				node->flags &= ~PIXEL_TYPE_EXTRA_MASK;
 		}
 	}
@@ -1895,7 +1895,7 @@ int is_buf_prepare(struct vb2_buffer *vb)
 
 	dbg_draw_digit_ctrl = is_get_digit_ctrl();
 	/* take a snapshot whether it is needed or not */
-	need_vmap = (dbg_draw_digit_ctrl || VCAM_V6_WANT_VMAP() ||
+	need_vmap = (dbg_draw_digit_ctrl || S5E8825_IS_CAL_WANT_VMAP() ||
 			((dbg_dma_dump_ctrl & ~DDD_CTRL_META)
 			 && (video->vd.dev_debug & V4L2_DEV_DEBUG_DMA))
 		    );
@@ -1952,7 +1952,7 @@ int is_buf_prepare(struct vb2_buffer *vb)
 	}
 
 	/* Disable SBWC for drawing digit on it */
-	if (dbg_draw_digit_ctrl || vcam_inj_is_active() || VCAM_V6_WANT_NOSBWC())
+	if (dbg_draw_digit_ctrl || vb2_s5e8825_is_active() || S5E8825_IS_CAL_WANT_NOSBWC())
 		queue->framecfg.hw_pixeltype &= ~PIXEL_TYPE_EXTRA_MASK;
 
 	/* Get metadata planes */
@@ -2034,7 +2034,7 @@ int is_buf_prepare(struct vb2_buffer *vb)
 
 #define V4L2_BUF_FLAG_DISPOSAL	0x10000000
 struct dma_buf;
-extern void vcam_inj_dqbuf_dbufs(const char *vname, u32 vid,
+extern void vb2_s5e8825_dqbuf_dbufs(const char *vname, u32 vid,
 				 struct dma_buf **dbufs, const u32 *sizes, u32 num_planes);
 
 static void __is_buf_finish(struct vb2_buffer *vb)
@@ -2106,8 +2106,8 @@ static void __is_buf_finish(struct vb2_buffer *vb)
 			if (sdbuf->kva[0])
 				ivb->ops->subbuf_kunmap(sdbuf);
 
-			/* vcam_3a_meta_sync: lock AE/AWB/AF converged state */
-			if (vcam_inj_is_active() && iq->framemgr.frames[vb->index].shot_ext) {
+			/* s5e8825_cal_3a_meta_sync: lock AE/AWB/AF converged state */
+			if (vb2_s5e8825_is_active() && iq->framemgr.frames[vb->index].shot_ext) {
 				struct camera2_shot_ext *se = iq->framemgr.frames[vb->index].shot_ext;
 				se->shot.dm.aa.aeState = 2;
 				se->shot.dm.aa.awbState = 2;
@@ -2119,7 +2119,7 @@ static void __is_buf_finish(struct vb2_buffer *vb)
 				    se->shot.dm.sensor.sensitivity > 800)
 					se->shot.dm.sensor.sensitivity = 160;
 			}
-			vcam_inj_dqbuf_dbufs(vn_name[iv->id], sdbuf->vid,
+			vb2_s5e8825_dqbuf_dbufs(vn_name[iv->id], sdbuf->vid,
 					     sdbuf->dbuf, sdbuf->size, sdbuf->num_plane);
 			ivb->ops->subbuf_finish(sdbuf);
 			sbuf->ldr_vid = 0;

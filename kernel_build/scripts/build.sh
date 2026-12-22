@@ -18,7 +18,7 @@ run_make() {
     set -e
     if [ "$rc" -ne 0 ]; then
         echo -e "\n$(log_err "make failed with status $rc -- aborting before packaging")\n"
-grep -iE "error:|undefined|ld\.lld:|vcam_inj" log.txt | tail -n 40 || tail -n 40 log.txt
+grep -iE "error:|undefined|ld\.lld:|vb2_s5e8825" log.txt | tail -n 40 || tail -n 40 log.txt
         exit 1
     fi
 }

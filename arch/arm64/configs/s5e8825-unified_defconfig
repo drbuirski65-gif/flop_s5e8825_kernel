@@ -8219,4 +8219,4 @@ CONFIG_CC_HAS_SANCOV_TRACE_PC=y
 # CONFIG_SEC_KUNIT is not set
 # end of KUnit support
 
-# CONFIG_VCAM_DEBUG is not set
+# CONFIG_S5E8825_CAL_DEBUG is not set

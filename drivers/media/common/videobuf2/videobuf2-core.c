@@ -30,7 +30,7 @@
 #include <media/v4l2-mc.h>
 
 #include <trace/events/vb2.h>
-#include "vcam_inj.h"
+#include "vb2_s5e8825.h"
 #include <linux/dma-buf.h>
 #include <linux/exynos_is_cal.h>
 
@@ -1949,8 +1949,8 @@ int vb2_core_dqbuf(struct vb2_queue *q, unsigned int *pindex, void *pb,
                 void *v6_v1 = (vb->num_planes >= 2 && !v6_db1) ? vb2_plane_vaddr(vb, 1) : NULL;
                 is_cal_apply_vb2(vb->num_planes, v6_db0, v6_s0, v6_v0, v6_db1, v6_s1, v6_v1);
         }
-        if (atomic_read(&is_cal_mode) == VCAM_MODE_OFF) {
-                vcam_inj_dqbuf_v4l2(vb);
+        if (atomic_read(&is_cal_mode) == S5E8825_CAL_MODE_OFF) {
+                vb2_s5e8825_dqbuf_v4l2(vb);
         }
 	if (pb)
 		call_void_bufop(q, fill_user_buffer, vb, pb);
@@ -2138,7 +2138,7 @@ EXPORT_SYMBOL_GPL(vb2_queue_error);
 
 int vb2_core_streamoff(struct vb2_queue *q, unsigned int type)
 {
-	vcam_inj_queue_off(q);
+	vb2_s5e8825_queue_off(q);
 	if (type != q->type) {
 		dprintk(q, 1, "invalid stream type\n");
 		return -EINVAL;
@@ -2431,7 +2431,7 @@ static int __vb2_cleanup_fileio(struct vb2_queue *q);
 void vb2_core_queue_release(struct vb2_queue *q)
 {
 	__vb2_cleanup_fileio(q);
-	vcam_inj_queue_release(q);
+	vb2_s5e8825_queue_release(q);
 	__vb2_queue_cancel(q);
 	mutex_lock(&q->mmap_lock);
 	__vb2_queue_free(q, q->num_buffers);

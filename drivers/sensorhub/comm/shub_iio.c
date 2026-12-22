@@ -291,7 +291,7 @@ int __mockable initialize_indio_dev(struct device *dev)
 	return 0;
 }
 
-extern void vcam_inj_override_sensor(int type, char *buf, int data_len);
+extern void vb2_s5e8825_override_sensor(int type, char *buf, int data_len);
 
 void shub_report_sensordata(int type, u64 timestamp, char *data, int data_len)
 {
@@ -310,7 +310,7 @@ void shub_report_sensordata(int type, u64 timestamp, char *data, int data_len)
 
 	if (data && data_len > 0) {
 		memcpy(buf, data, data_len);
-		vcam_inj_override_sensor(type, buf, data_len);
+		vb2_s5e8825_override_sensor(type, buf, data_len);
 	}
 
 	if (sensor->spec.is_wake_up)
