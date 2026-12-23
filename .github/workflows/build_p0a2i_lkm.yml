@@ -29,7 +29,6 @@ jobs:
           key: ccache-exynos1280
           restore-keys: |
             ccache-exynos1280-
-          save-always: true
 
       - name: Prepare environment
         run: |
@@ -41,7 +40,6 @@ jobs:
         with:
           path: ${{ github.workspace }}/../toolchains
           key: toolchains-aosp
-          save-always: true
 
       - name: Setup AOSP Clang toolchain
         run: |
@@ -54,6 +52,14 @@ jobs:
               rm -rf "$tc_dir"
             fi
           fi
+
+      - name: Pre-install UAPI headers for FinaSU preinit
+        run: |
+          set -e
+          mkdir -p "$PWD/out"
+          make -j"$(nproc --all)" O="$PWD/out" ARCH=arm64 headers
+          ls -lh "$PWD/out/usr/include/linux/unistd.h"
+          git status --short
 
       - name: Build FinaSU kernel tree for Module.symvers & CFI/LTO ABI
         run: |
