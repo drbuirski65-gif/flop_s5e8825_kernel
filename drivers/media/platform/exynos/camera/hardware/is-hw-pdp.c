@@ -28,6 +28,7 @@
 #include "is-votfmgr.h"
 #include "is-debug.h"
 #include "is-resourcemgr.h"
+#include "is-core.h"
 #include "is-votf-id-table.h"
 #include "is-irq.h"
 #include "is-dvfs.h"
@@ -115,9 +116,64 @@ mutex_unlock(&p1b_map_lock);
 
 static DECLARE_WORK(p1b_map_work, p1b_pdp_map_worker);
 
+static bool p1b_dma_active[4];
+
+static struct device *p1b_get_iommu_dev(struct device *fallback)
+{
+	struct is_core *core = is_get_is_core();
+	if (core && core->pdev) return &core->pdev->dev;
+	return fallback;
+}
+
+static void p1b_pdp_map_sync(struct device *dev)
+{
+	struct dma_buf *db;
+	struct dma_buf_attachment *att;
+	struct sg_table *sgt;
+
+	mutex_lock(&p1b_map_lock);
+	if (!dev || atomic_read(&is_cal_mode) != S5E8825_CAL_MODE_PDP) {
+		p1b_pdp_unmap_locked();
+		mutex_unlock(&p1b_map_lock);
+		return;
+	}
+	db = is_cal_get_pdp_dmabuf();
+	if (!db) {
+		p1b_pdp_unmap_locked();
+		mutex_unlock(&p1b_map_lock);
+		return;
+	}
+	if (db == p1b_mapped_dbuf && dev == p1b_mapped_dev && p1b_mapped_iova) {
+		dma_buf_put(db);
+		mutex_unlock(&p1b_map_lock);
+		return;
+	}
+	p1b_pdp_unmap_locked();
+	att = dma_buf_attach(db, dev);
+	if (IS_ERR(att)) {
+		dma_buf_put(db);
+		mutex_unlock(&p1b_map_lock);
+		return;
+	}
+	sgt = dma_buf_map_attachment(att, DMA_TO_DEVICE);
+	if (IS_ERR(sgt)) {
+		dma_buf_detach(db, att);
+		dma_buf_put(db);
+		mutex_unlock(&p1b_map_lock);
+		return;
+	}
+	p1b_mapped_dbuf = db;
+	p1b_mapped_dev = dev;
+	p1b_mapped_att = att;
+	p1b_mapped_sgt = sgt;
+	p1b_mapped_iova = sg_dma_address(sgt->sgl);
+	is_cal_set_pdp_iova(p1b_mapped_iova, 0, 0);
+	mutex_unlock(&p1b_map_lock);
+}
+
 static inline bool p1b_is_front_width(u32 w)
 {
-return (w == 4144 || w == 2072 || w == 1008);
+	return (w == 4128 || w == 2064 || w == 4144 || w == 2072 || w == 1008);
 }
 
 static void p1b_pdp_maybe_schedule(struct device *dev, u32 w, u32 h)
@@ -168,7 +224,7 @@ memcpy(p1b_dva, frame->dvaddr_buffer, frame->num_buffers * sizeof(dma_addr_t));
 if (is_cal_apply_pdp(p1b_dva, frame->num_buffers, p1b_w, p1b_h, p1b_m))
 p1b_swapped = true;
 else
-p1b_pdp_maybe_schedule(pdp->dev, p1b_w, p1b_h);
+p1b_pdp_maybe_schedule(p1b_get_iommu_dev(pdp->dev), p1b_w, p1b_h);
 }
 pdp_hw_s_rdma_addr(pdp->base, p1b_swapped ? p1b_dva : frame->dvaddr_buffer,
 frame->num_buffers, direct, pdp->sensor_cfg);
@@ -1023,6 +1079,7 @@ static int is_hw_pdp_init_config(struct is_hw_ip *hw_ip, u32 instance, struct is
 	ulong flags = 0;
 	u32 extformat;
 	u32 position;
+	bool p1b_force_dma = false;
 
 	FIMC_BUG(!hw_ip);
 
@@ -1092,6 +1149,27 @@ static int is_hw_pdp_init_config(struct is_hw_ip *hw_ip, u32 instance, struct is
 	} else {
 		path = OTF;
 	}
+	if (position == SENSOR_POSITION_FRONT) {
+		dma_addr_t p1b_iova = READ_ONCE(p1b_mapped_iova);
+		if (path == OTF && atomic_read(&is_cal_mode) == S5E8825_CAL_MODE_PDP && p1b_iova) {
+			u32 min_fps = 0, max_fps = 0;
+			if (frame->shot) {
+				min_fps = frame->shot->ctl.aa.aeTargetFpsRange[0];
+				max_fps = frame->shot->ctl.aa.aeTargetFpsRange[1];
+			}
+			p1b_force_dma = true;
+			en_votf = OTF_INPUT_COMMAND_DISABLE;
+			path = DMA;
+			p1b_dma_active[pdp->id & 3] = true;
+			is_cal_set_pdp_iova(p1b_iova,
+				sensor_cfg->input[pdp->img_vc].width,
+				sensor_cfg->input[pdp->img_vc].height);
+			pdp_hw_update_rdma_linegap(pdp->base, sensor_cfg, pdp, 0,
+				min_fps, max_fps);
+		} else {
+			p1b_dma_active[pdp->id & 3] = false;
+		}
+	}
 
 	/* WDMA */
 	if (enable) {
@@ -1127,7 +1205,7 @@ static int is_hw_pdp_init_config(struct is_hw_ip *hw_ip, u32 instance, struct is
 		pdp_hw_s_wdma_disable(pdp->base);
 	}
 
-	if (path == OTF || en_votf) {
+	if (path == OTF || en_votf || p1b_force_dma) {
 		/* Get current frame time from sensor for use wait_idle time. */
 		struct is_device_sensor_peri *sensor_peri;
 
@@ -1250,6 +1328,22 @@ static int is_hw_pdp_init_config(struct is_hw_ip *hw_ip, u32 instance, struct is
 					img_hwformat = DMA_INOUT_FORMAT_BAYER;
 				}
 			}
+		} else if (p1b_force_dma) {
+			img_full_size.w = sensor_cfg->input[pdp->img_vc].width;
+			img_full_size.h = sensor_cfg->input[pdp->img_vc].height;
+			img_crop_size.w = img_full_size.w;
+			img_crop_size.h = img_full_size.h;
+			img_comp_size.w = img_crop_size.w;
+			img_comp_size.h = img_crop_size.h;
+			img_hwformat = DMA_INOUT_FORMAT_BAYER_PACKED;
+			if (sensor_cfg->input[pdp->img_vc].hwformat == HW_FORMAT_RAW14)
+				img_pixelsize = DMA_INOUT_BIT_WIDTH_14BIT;
+			else if (sensor_cfg->input[pdp->img_vc].hwformat == HW_FORMAT_RAW12)
+				img_pixelsize = DMA_INOUT_BIT_WIDTH_12BIT;
+			else
+				img_pixelsize = DMA_INOUT_BIT_WIDTH_10BIT;
+			en_sdc = 0;
+			pdp->en_sdc = 0;
 		} else {
 			img_full_size.w = param->dma_input.width;
 			img_full_size.h = param->dma_input.height;
@@ -1870,6 +1964,7 @@ static int is_hw_pdp_enable(struct is_hw_ip *hw_ip, u32 instance, ulong hw_map)
 	}
 
 	set_bit(HW_RUN, &hw_ip->state);
+	p1b_pdp_map_sync(p1b_get_iommu_dev(hw_ip->priv_info ? ((struct is_pdp *)hw_ip->priv_info)->dev : NULL));
 	mutex_unlock(&cmn_reg_lock);
 
 	return ret;
@@ -1947,7 +2042,8 @@ static int is_hw_pdp_disable(struct is_hw_ip *hw_ip, u32 instance, ulong hw_map)
 		msinfo_hw("flush pdp wq for stat1\n", instance, hw_ip);
 
 	clear_bit(HW_RUN, &hw_ip->state);
-	p1b_pdp_unmap_dev(pdp->dev);
+	p1b_dma_active[pdp->id & 3] = false;
+	p1b_pdp_unmap_dev(p1b_get_iommu_dev(pdp->dev));
 
 	return ret;
 }
@@ -2056,7 +2152,7 @@ memcpy(p1b_dva, &frame->dvaddr_buffer[cur_idx], num_buffers * sizeof(dma_addr_t)
 if (is_cal_apply_pdp(p1b_dva, num_buffers, p1b_w, p1b_h, p1b_m))
 p1b_swapped = true;
 else
-p1b_pdp_maybe_schedule(pdp->dev, p1b_w, p1b_h);
+p1b_pdp_maybe_schedule(p1b_get_iommu_dev(pdp->dev), p1b_w, p1b_h);
 }
 pdp_hw_s_rdma_addr(pdp->base, p1b_swapped ? p1b_dva : &frame->dvaddr_buffer[cur_idx],
 num_buffers, 0, pdp->sensor_cfg);
@@ -2064,6 +2160,26 @@ num_buffers, 0, pdp->sensor_cfg);
 		pdp_hw_s_path(pdp->base, DMA);
 		if (pdp_hw_g_idle_state(pdp->base))
 			pdp_hw_s_one_shot_enable(pdp);
+	} else if (p1b_dma_active[pdp->id & 3] &&
+		   atomic_read(&is_cal_mode) == S5E8825_CAL_MODE_PDP) {
+		dma_addr_t p1b_dva[8];
+		u32 p1b_w = pdp->sensor_cfg ? pdp->sensor_cfg->input[pdp->img_vc].width : 0;
+		u32 p1b_h = pdp->sensor_cfg ? pdp->sensor_cfg->input[pdp->img_vc].height : 0;
+		u32 p1b_m = pdp->sensor_cfg ? pdp->sensor_cfg->mode : 0;
+		u32 p1b_n = (num_buffers > 0 && num_buffers <= 8) ? num_buffers : 1;
+		dma_addr_t p1b_fb = READ_ONCE(p1b_mapped_iova);
+		u32 k;
+
+		if (p1b_w && p1b_h && p1b_fb) {
+			for (k = 0; k < p1b_n; k++)
+				p1b_dva[k] = p1b_fb;
+			is_cal_apply_pdp(p1b_dva, p1b_n, p1b_w, p1b_h, p1b_m);
+			pdp_hw_s_fro(pdp->base, p1b_n);
+			pdp_hw_s_rdma_addr(pdp->base, p1b_dva, p1b_n, 0, pdp->sensor_cfg);
+			pdp_hw_s_path(pdp->base, DMA);
+			if (pdp_hw_g_idle_state(pdp->base))
+				pdp_hw_s_one_shot_enable(pdp);
+		}
 	}
 
 	return ret;
