@@ -1,0 +1,110 @@
+name: Build Point 0A-2i SHUB LKM
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build_lkm:
+    runs-on: ubuntu-latest
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 5G
+      KBUILD_BUILD_USER: dpi
+      KBUILD_BUILD_HOST: 21HH1A01
+      KBUILD_BUILD_VERSION: "1"
+    steps:
+      - name: Checkout exact running kernel commit (fb45a306b1d0)
+        uses: actions/checkout@v4
+        with:
+          ref: fb45a306b1d060a366cabb0970cd424fff2a63ee
+          submodules: recursive
+
+      - name: Clean disk space
+        uses: rokibhasansagar/slimhub_actions@main
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-exynos1280
+          restore-keys: |
+            ccache-exynos1280-
+          save-always: true
+
+      - name: Prepare environment
+        run: |
+          sudo apt update
+          DEBIAN_FRONTEND=noninteractive sudo apt install -yq             brotli zip zstd tar lz4 cpio xz-utils flex bc kmod ccache aria2             binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu
+
+      - name: Restore toolchains
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/../toolchains
+          key: toolchains-aosp
+          save-always: true
+
+      - name: Setup AOSP Clang toolchain
+        run: |
+          tc_dir="${{ github.workspace }}/../toolchains/aospclang"
+          list_url="$(grep -oP '^AOSP_LIST="\K[^"]+' kernel_build/scripts/tc.sh | head -n 1)"
+          want="$(curl -s "$list_url" | grep -oP 'href="[^"]*clang-r[0-9]+/' | grep -oP 'clang-r[0-9]+' | sort -V | tail -n1)"
+          if [ -n "$want" ] && [ -d "$tc_dir" ]; then
+            have="clang-$("$tc_dir/bin/clang" --version 2>/dev/null | grep -oP 'based on \Kr[0-9]+' | head -n1)"
+            if [ "$have" != "$want" ]; then
+              rm -rf "$tc_dir"
+            fi
+          fi
+
+      - name: Build FinaSU kernel tree for Module.symvers & CFI/LTO ABI
+        run: |
+          rm -f kernel_build/*.zip kernel_build/*.tar log.txt || true
+          rm -rf kernel_build/images || true
+          mkdir -p kernel_build/images
+          ./do_build.sh fq
+
+      - name: Build out-of-tree shub_imu_hook.ko & verify ABI
+        run: |
+          set -e
+          MOD_DIR="/tmp/p0a2i_lkm"
+          OUT_ART="/tmp/p0a2i_artifact"
+          rm -rf "$MOD_DIR" "$OUT_ART"
+          mkdir -p "$MOD_DIR" "$OUT_ART"
+
+          echo "I2lmbmRlZiBfUzVFODgyNV9JTVVfQUJJX0gKI2RlZmluZSBfUzVFODgyNV9JTVVfQUJJX0gKCiNpZmRlZiBfX0tFUk5FTF9fCiNpbmNsdWRlIDxsaW51eC90eXBlcy5oPgojZWxzZQojaW5jbHVkZSA8c3RkaW50Lmg+CnR5cGVkZWYgdWludDMyX3QgdTMyOwp0eXBlZGVmIGludDE2X3QgIHMxNjsKdHlwZWRlZiB1aW50OF90ICB1ODsKI2VuZGlmCgojZGVmaW5lIFM1RTg4MjVfSU1VX01BR0lDICAgMHg1MzQ4NTU0MlUgLyogIlNIVUIiICovCiNkZWZpbmUgUzVFODgyNV9JTVVfUFJPQyAgICAiczVlODgyNV9pbXUiCgojZGVmaW5lIElNVV9GTEFHX0VOQUJMRSAgICAgKDFVIDw8IDApCiNkZWZpbmUgSU1VX0ZMQUdfQUNDRUwgICAgICAoMVUgPDwgMSkKI2RlZmluZSBJTVVfRkxBR19HWVJPICAgICAgICgxVSA8PCAyKQojZGVmaW5lIElNVV9GTEFHX09SSUVOVCAgICAgKDFVIDw8IDMpCgpzdHJ1Y3QgczVlODgyNV9pbXVfY2ZnIHsKICAgIHUzMiBtYWdpYzsKICAgIHUzMiBmbGFnczsKICAgIHMxNiBhY2NlbFszXTsKICAgIHMxNiBhY2NlbF9vZmZbM107CiAgICBzMTYgZ3lyb1szXTsKICAgIHMxNiBneXJvX29mZlszXTsKICAgIHU4ICBvcmllbnQ7CiAgICB1OCAgcGFkWzNdOwp9OwoKI2VuZGlmCg==" | base64 -d > "$MOD_DIR/s5e8825_imu_abi.h"
+          echo "Ly8gU1BEWC1MaWNlbnNlLUlkZW50aWZpZXI6IEdQTC0yLjAKI2luY2x1ZGUgPGxpbnV4L21vZHVsZS5oPgojaW5jbHVkZSA8bGludXgva2VybmVsLmg+CiNpbmNsdWRlIDxsaW51eC9pbml0Lmg+CiNpbmNsdWRlIDxsaW51eC9rcHJvYmVzLmg+CiNpbmNsdWRlIDxsaW51eC9wcm9jX2ZzLmg+CiNpbmNsdWRlIDxsaW51eC91YWNjZXNzLmg+CiNpbmNsdWRlIDxsaW51eC9hdG9taWMuaD4KI2luY2x1ZGUgPGxpbnV4L2ppZmZpZXMuaD4KI2luY2x1ZGUgPGxpbnV4L3N0cmluZy5oPgojaW5jbHVkZSAiczVlODgyNV9pbXVfYWJpLmgiCgojZGVmaW5lIFNUX0FDQ0VMICAgICAgICAgICAgMQojZGVmaW5lIFNUX0dZUk8gICAgICAgICAgICAgNAojZGVmaW5lIFNUX0dZUk9fVU5DQUwgICAgICAgMTYKI2RlZmluZSBTVF9PUklFTlQgICAgICAgICAgIDI3CiNkZWZpbmUgU1RfSU5UX0dZUk8gICAgICAgICAzMQojZGVmaW5lIFNUX1ZESVNfR1lSTyAgICAgICAgMzgKI2RlZmluZSBTVF9BQ0NFTF9VTkNBTCAgICAgIDQzCiNkZWZpbmUgU1RfU1VQRVJfR1lSTyAgICAgICA1MAojZGVmaW5lIFNUX09SSUVOVF9XVSAgICAgICAgNTIKCiNkZWZpbmUgV0FUQ0hET0dfTVMgICAgICAgICAzMDAwVQojZGVmaW5lIFJJTkdfU0xPVFMgICAgICAgICAgMzJVCgpzdGF0aWMgc3RydWN0IHM1ZTg4MjVfaW11X2NmZyBnX2NmZ1syXTsKc3RhdGljIGF0b21pY190IGdfY2ZnX2lkeCA9IEFUT01JQ19JTklUKDApOwpzdGF0aWMgdW5zaWduZWQgbG9uZyBnX2xhc3RfamlmZmllczsKCnN0YXRpYyB1OCBnX3JpbmdbUklOR19TTE9UU11bMTZdOwpzdGF0aWMgYXRvbWljX3QgZ19yaW5nX3BvcyA9IEFUT01JQ19JTklUKDApOwoKc3RhdGljIGF0b21pYzY0X3QgZ19oaXRzX2FjY2VsICA9IEFUT01JQzY0X0lOSVQoMCk7CnN0YXRpYyBhdG9taWM2NF90IGdfaGl0c19neXJvICAgPSBBVE9NSUM2NF9JTklUKDApOwpzdGF0aWMgYXRvbWljNjRfdCBnX2hpdHNfdmRpcyAgID0gQVRPTUlDNjRfSU5JVCgwKTsKc3RhdGljIGF0b21pYzY0X3QgZ19oaXRzX29yaWVudCA9IEFUT01JQzY0X0lOSVQoMCk7CgpzdGF0aWMgczE2IGdfbGl2ZV9hY2NlbFszXTsKc3RhdGljIHMxNiBnX2xpdmVfZ3lyb1szXTsKCnN0YXRpYyBzdHJ1Y3QgcHJvY19kaXJfZW50cnkgKmdfcHJvYzsKCnN0YXRpYyBpbnQgc2h1Yl9wcmVfaGFuZGxlcihzdHJ1Y3Qga3Byb2JlICpwLCBzdHJ1Y3QgcHRfcmVncyAqcmVncykKewogICAgaW50IHR5cGUgPSAoaW50KXJlZ3MtPnJlZ3NbMF07CiAgICBjaGFyICpkYXRhID0gKGNoYXIgKilyZWdzLT5yZWdzWzJdOwogICAgaW50IGRhdGFfbGVuID0gKGludClyZWdzLT5yZWdzWzNdOwogICAgaW50IGlkeDsKICAgIGNvbnN0IHN0cnVjdCBzNWU4ODI1X2ltdV9jZmcgKmNmZzsKICAgIHUzMiBmbGFnczsKICAgIHU4ICpzbG90OwogICAgaW50IG1hdGNoZWQgPSAwOwoKICAgICh2b2lkKXA7CiAgICBpZiAoIWRhdGEgfHwgZGF0YV9sZW4gPD0gMCB8fCBkYXRhX2xlbiA+IDE2KQogICAgICAgIHJldHVybiAwOwoKICAgIGlkeCA9IGF0b21pY19yZWFkX2FjcXVpcmUoJmdfY2ZnX2lkeCkgJiAxOwogICAgY2ZnID0gJmdfY2ZnW2lkeF07CiAgICBmbGFncyA9IGNmZy0+ZmxhZ3M7CgogICAgaWYgKCEoZmxhZ3MgJiBJTVVfRkxBR19FTkFCTEUpIHx8CiAgICAgICAgdGltZV9hZnRlcihqaWZmaWVzLCBSRUFEX09OQ0UoZ19sYXN0X2ppZmZpZXMpICsgbXNlY3NfdG9famlmZmllcyhXQVRDSERPR19NUykpKSB7CiAgICAgICAgaWYgKHR5cGUgPT0gU1RfQUNDRUwgJiYgZGF0YV9sZW4gPj0gNikKICAgICAgICAgICAgbWVtY3B5KGdfbGl2ZV9hY2NlbCwgZGF0YSwgNik7CiAgICAgICAgZWxzZSBpZiAoKHR5cGUgPT0gU1RfR1lSTyB8fCB0eXBlID09IFNUX1ZESVNfR1lSTykgJiYgZGF0YV9sZW4gPj0gNikKICAgICAgICAgICAgbWVtY3B5KGdfbGl2ZV9neXJvLCBkYXRhLCA2KTsKICAgICAgICByZXR1cm4gMDsKICAgIH0KCiAgICBzbG90ID0gZ19yaW5nWyh1bnNpZ25lZCBpbnQpYXRvbWljX2luY19yZXR1cm4oJmdfcmluZ19wb3MpICYgKFJJTkdfU0xPVFMgLSAxVSldOwogICAgbWVtc2V0KHNsb3QsIDAsIChzaXplX3QpZGF0YV9sZW4pOwoKICAgIHN3aXRjaCAodHlwZSkgewogICAgY2FzZSBTVF9BQ0NFTDoKICAgICAgICBpZiAoKGZsYWdzICYgSU1VX0ZMQUdfQUNDRUwpICYmIGRhdGFfbGVuID49IDYpIHsKICAgICAgICAgICAgbWVtY3B5KHNsb3QsIGNmZy0+YWNjZWwsIDYpOwogICAgICAgICAgICBhdG9taWM2NF9pbmMoJmdfaGl0c19hY2NlbCk7CiAgICAgICAgICAgIG1hdGNoZWQgPSAxOwogICAgICAgIH0KICAgICAgICBicmVhazsKICAgIGNhc2UgU1RfQUNDRUxfVU5DQUw6CiAgICAgICAgaWYgKChmbGFncyAmIElNVV9GTEFHX0FDQ0VMKSAmJiBkYXRhX2xlbiA+PSAxMikgewogICAgICAgICAgICBtZW1jcHkoc2xvdCwgY2ZnLT5hY2NlbCwgNik7CiAgICAgICAgICAgIG1lbWNweShzbG90ICsgNiwgY2ZnLT5hY2NlbF9vZmYsIDYpOwogICAgICAgICAgICBhdG9taWM2NF9pbmMoJmdfaGl0c19hY2NlbCk7CiAgICAgICAgICAgIG1hdGNoZWQgPSAxOwogICAgICAgIH0KICAgICAgICBicmVhazsKICAgIGNhc2UgU1RfR1lSTzoKICAgIGNhc2UgU1RfSU5UX0dZUk86CiAgICBjYXNlIFNUX1ZESVNfR1lSTzoKICAgIGNhc2UgU1RfU1VQRVJfR1lSTzoKICAgICAgICBpZiAoKGZsYWdzICYgSU1VX0ZMQUdfR1lSTykgJiYgZGF0YV9sZW4gPj0gNikgewogICAgICAgICAgICBtZW1jcHkoc2xvdCwgY2ZnLT5neXJvLCA2KTsKICAgICAgICAgICAgaWYgKHR5cGUgPT0gU1RfVkRJU19HWVJPKQogICAgICAgICAgICAgICAgYXRvbWljNjRfaW5jKCZnX2hpdHNfdmRpcyk7CiAgICAgICAgICAgIGVsc2UKICAgICAgICAgICAgICAgIGF0b21pYzY0X2luYygmZ19oaXRzX2d5cm8pOwogICAgICAgICAgICBtYXRjaGVkID0gMTsKICAgICAgICB9CiAgICAgICAgYnJlYWs7CiAgICBjYXNlIFNUX0dZUk9fVU5DQUw6CiAgICAgICAgaWYgKChmbGFncyAmIElNVV9GTEFHX0dZUk8pICYmIGRhdGFfbGVuID49IDEyKSB7CiAgICAgICAgICAgIG1lbWNweShzbG90LCBjZmctPmd5cm8sIDYpOwogICAgICAgICAgICBtZW1jcHkoc2xvdCArIDYsIGNmZy0+Z3lyb19vZmYsIDYpOwogICAgICAgICAgICBhdG9taWM2NF9pbmMoJmdfaGl0c19neXJvKTsKICAgICAgICAgICAgbWF0Y2hlZCA9IDE7CiAgICAgICAgfQogICAgICAgIGJyZWFrOwogICAgY2FzZSBTVF9PUklFTlQ6CiAgICBjYXNlIFNUX09SSUVOVF9XVToKICAgICAgICBpZiAoKGZsYWdzICYgSU1VX0ZMQUdfT1JJRU5UKSAmJiBkYXRhX2xlbiA+PSAxKSB7CiAgICAgICAgICAgIHNsb3RbMF0gPSBjZmctPm9yaWVudDsKICAgICAgICAgICAgYXRvbWljNjRfaW5jKCZnX2hpdHNfb3JpZW50KTsKICAgICAgICAgICAgbWF0Y2hlZCA9IDE7CiAgICAgICAgfQogICAgICAgIGJyZWFrOwogICAgZGVmYXVsdDoKICAgICAgICBicmVhazsKICAgIH0KCiAgICBpZiAobWF0Y2hlZCkKICAgICAgICByZWdzLT5yZWdzWzJdID0gKHU2NClzbG90OwoKICAgIHJldHVybiAwOwp9CgpzdGF0aWMgc3RydWN0IGtwcm9iZSBnX2twID0gewogICAgLnN5bWJvbF9uYW1lID0gInNodWJfcmVwb3J0X3NlbnNvcmRhdGEiLAogICAgLnByZV9oYW5kbGVyID0gc2h1Yl9wcmVfaGFuZGxlciwKfTsKCnN0YXRpYyBzc2l6ZV90IGltdV9wcm9jX3dyaXRlKHN0cnVjdCBmaWxlICpmaWxlLCBjb25zdCBjaGFyIF9fdXNlciAqdWJ1ZiwKICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgc2l6ZV90IGNvdW50LCBsb2ZmX3QgKnBwb3MpCnsKICAgIHN0cnVjdCBzNWU4ODI1X2ltdV9jZmcgaW47CiAgICBpbnQgbmV4dDsKCiAgICAodm9pZClmaWxlOwogICAgKHZvaWQpcHBvczsKICAgIGlmIChjb3VudCAhPSBzaXplb2YoaW4pKQogICAgICAgIHJldHVybiAtRUlOVkFMOwogICAgaWYgKGNvcHlfZnJvbV91c2VyKCZpbiwgdWJ1Ziwgc2l6ZW9mKGluKSkpCiAgICAgICAgcmV0dXJuIC1FRkFVTFQ7CiAgICBpZiAoaW4ubWFnaWMgIT0gUzVFODgyNV9JTVVfTUFHSUMpCiAgICAgICAgcmV0dXJuIC1FSU5WQUw7CgogICAgbmV4dCA9IChhdG9taWNfcmVhZCgmZ19jZmdfaWR4KSBeIDEpICYgMTsKICAgIGdfY2ZnW25leHRdID0gaW47CiAgICBXUklURV9PTkNFKGdfbGFzdF9qaWZmaWVzLCBqaWZmaWVzKTsKICAgIGF0b21pY19zZXRfcmVsZWFzZSgmZ19jZmdfaWR4LCBuZXh0KTsKCiAgICByZXR1cm4gKHNzaXplX3QpY291bnQ7Cn0KCnN0YXRpYyBzc2l6ZV90IGltdV9wcm9jX3JlYWQoc3RydWN0IGZpbGUgKmZpbGUsIGNoYXIgX191c2VyICp1YnVmLAogICAgICAgICAgICAgICAgICAgICAgICAgICAgIHNpemVfdCBjb3VudCwgbG9mZl90ICpwcG9zKQp7CiAgICBjaGFyIHRtcFsyNTZdOwogICAgaW50IGlkeCA9IGF0b21pY19yZWFkX2FjcXVpcmUoJmdfY2ZnX2lkeCkgJiAxOwogICAgY29uc3Qgc3RydWN0IHM1ZTg4MjVfaW11X2NmZyAqY2ZnID0gJmdfY2ZnW2lkeF07CiAgICBpbnQgYWN0aXZlID0gKChjZmctPmZsYWdzICYgSU1VX0ZMQUdfRU5BQkxFKSAmJgogICAgICAgICAgICAgICAgICB0aW1lX2JlZm9yZShqaWZmaWVzLCBSRUFEX09OQ0UoZ19sYXN0X2ppZmZpZXMpICsgbXNlY3NfdG9famlmZmllcyhXQVRDSERPR19NUykpKSA/IDEgOiAwOwogICAgaW50IGxlbjsKCiAgICAodm9pZClmaWxlOwogICAgbGVuID0gc2NucHJpbnRmKHRtcCwgc2l6ZW9mKHRtcCksCiAgICAgICAgImFjdGl2ZT0lZCBmbGFncz0weCV4IGhpdHMoYT0lbGxkIGc9JWxsZCB2ZGlzPSVsbGQgbz0lbGxkKVxuIgogICAgICAgICJsaXZlX2NodWI6IGFjY2VsPSglZCwlZCwlZCkgZ3lybz0oJWQsJWQsJWQpXG4iCiAgICAgICAgImlual9zdGF0ZTogYWNjZWw9KCVkLCVkLCVkKSBneXJvPSglZCwlZCwlZCkgb3JpZW50PSV1XG4iLAogICAgICAgIGFjdGl2ZSwgY2ZnLT5mbGFncywKICAgICAgICAobG9uZyBsb25nKWF0b21pYzY0X3JlYWQoJmdfaGl0c19hY2NlbCksCiAgICAgICAgKGxvbmcgbG9uZylhdG9taWM2NF9yZWFkKCZnX2hpdHNfZ3lybyksCiAgICAgICAgKGxvbmcgbG9uZylhdG9taWM2NF9yZWFkKCZnX2hpdHNfdmRpcyksCiAgICAgICAgKGxvbmcgbG9uZylhdG9taWM2NF9yZWFkKCZnX2hpdHNfb3JpZW50KSwKICAgICAgICBnX2xpdmVfYWNjZWxbMF0sIGdfbGl2ZV9hY2NlbFsxXSwgZ19saXZlX2FjY2VsWzJdLAogICAgICAgIGdfbGl2ZV9neXJvWzBdLCBnX2xpdmVfZ3lyb1sxXSwgZ19saXZlX2d5cm9bMl0sCiAgICAgICAgY2ZnLT5hY2NlbFswXSwgY2ZnLT5hY2NlbFsxXSwgY2ZnLT5hY2NlbFsyXSwKICAgICAgICBjZmctPmd5cm9bMF0sIGNmZy0+Z3lyb1sxXSwgY2ZnLT5neXJvWzJdLAogICAgICAgICh1bnNpZ25lZCBpbnQpY2ZnLT5vcmllbnQpOwoKICAgIHJldHVybiBzaW1wbGVfcmVhZF9mcm9tX2J1ZmZlcih1YnVmLCBjb3VudCwgcHBvcywgdG1wLCAoc2l6ZV90KWxlbik7Cn0KCnN0YXRpYyBjb25zdCBzdHJ1Y3QgcHJvY19vcHMgZ19wcm9jX29wcyA9IHsKICAgIC5wcm9jX3JlYWQgID0gaW11X3Byb2NfcmVhZCwKICAgIC5wcm9jX3dyaXRlID0gaW11X3Byb2Nfd3JpdGUsCn07CgpzdGF0aWMgaW50IF9faW5pdCBzaHViX2ltdV9ob29rX2luaXQodm9pZCkKewogICAgaW50IHJldDsKCiAgICBtZW1zZXQoZ19jZmcsIDAsIHNpemVvZihnX2NmZykpOwogICAgV1JJVEVfT05DRShnX2xhc3RfamlmZmllcywgamlmZmllcyk7CgogICAgZ19wcm9jID0gcHJvY19jcmVhdGUoUzVFODgyNV9JTVVfUFJPQywgMDYwMCwgTlVMTCwgJmdfcHJvY19vcHMpOwogICAgaWYgKCFnX3Byb2MpCiAgICAgICAgcmV0dXJuIC1FTk9NRU07CgogICAgcmV0ID0gcmVnaXN0ZXJfa3Byb2JlKCZnX2twKTsKICAgIGlmIChyZXQgPCAwKSB7CiAgICAgICAgcHJvY19yZW1vdmUoZ19wcm9jKTsKICAgICAgICBwcl9lcnIoInNodWJfaW11X2hvb2s6IHJlZ2lzdGVyX2twcm9iZSBmYWlsZWQgKCVkKVxuIiwgcmV0KTsKICAgICAgICByZXR1cm4gcmV0OwogICAgfQoKICAgIHByX2luZm8oInNodWJfaW11X2hvb2s6IGF0dGFjaGVkIHRvIHNodWJfcmVwb3J0X3NlbnNvcmRhdGFcbiIpOwogICAgcmV0dXJuIDA7Cn0KCnN0YXRpYyB2b2lkIF9fZXhpdCBzaHViX2ltdV9ob29rX2V4aXQodm9pZCkKewogICAgdW5yZWdpc3Rlcl9rcHJvYmUoJmdfa3ApOwogICAgcHJvY19yZW1vdmUoZ19wcm9jKTsKICAgIHByX2luZm8oInNodWJfaW11X2hvb2s6IGRldGFjaGVkXG4iKTsKfQoKbW9kdWxlX2luaXQoc2h1Yl9pbXVfaG9va19pbml0KTsKbW9kdWxlX2V4aXQoc2h1Yl9pbXVfaG9va19leGl0KTsKTU9EVUxFX0xJQ0VOU0UoIkdQTCIpOwpNT0RVTEVfREVTQ1JJUFRJT04oIlM1RTg4MjUgUG9pbnQgMEEtMmkgU0hVQiBJTVUga3Byb2JlIGhvb2siKTsK" | base64 -d > "$MOD_DIR/shub_imu_hook.c"
+          echo "b2JqLW0gKz0gc2h1Yl9pbXVfaG9vay5vCmNjZmxhZ3MteSArPSAtSSQoc3JjKQoKYWxsOgokKE1BS0UpIC1DICQoS0RJUikgTT0kKFBXRCkgbW9kdWxlcwoKY2xlYW46CiQoTUFLRSkgLUMgJChLRElSKSBNPSQoUFdEKSBjbGVhbgo=" | base64 -d > "$MOD_DIR/Makefile"
+
+          export WP="$(realpath "$PWD/..")"
+          export PATH="$WP/toolchains/aospclang/bin:$PWD/kernel_build/bin:$PATH"
+          export ARCH=arm64 LLVM=1 LLVM_IAS=1
+          export PLATFORM_VERSION="12" ANDROID_MAJOR_VERSION="s" TARGET_SOC="s5e8825"
+          export SKIP_FIPS_CRYPTO_INTEGRITY=1 SKIP_EXYNOS_FMP_INTEGRITY=1
+
+          make -j"$(nproc --all)" O="$PWD/out" CC="ccache clang" M="$MOD_DIR" modules
+
+          cp "$MOD_DIR/shub_imu_hook.ko" "$OUT_ART/shub_imu_hook_unstripped.ko"
+          cp "$MOD_DIR/shub_imu_hook.ko" "$OUT_ART/shub_imu_hook.ko"
+          llvm-strip --strip-debug --keep-section=.ARM.attributes "$OUT_ART/shub_imu_hook.ko"
+
+          {
+            echo "=== KERNEL RELEASE ==="
+            cat "$PWD/out/include/config/kernel.release"
+            echo -e "\n=== MODINFO shub_imu_hook.ko ==="
+            modinfo "$OUT_ART/shub_imu_hook.ko" || strings "$OUT_ART/shub_imu_hook.ko" | grep -E "^(vermagic=|depends=|name=|license=)"
+            echo -e "\n=== shub_report_sensordata PROLOGUE CHECK (x0..x3) ==="
+            SHUB_KO="$(find "$PWD/out" -name 'shub.ko' -type f | head -n 1)"
+            echo "shub.ko: ${SHUB_KO:-not found}"
+            if [ -n "$SHUB_KO" ]; then
+              llvm-objdump -d "$SHUB_KO" | awk '/<shub_report_sensordata>:/{f=1} f{print; c++} c>=35{exit}'
+            fi
+          } | tee "$OUT_ART/build_verify.txt"
+
+          grep -q "5.10.274-Floppy-v6.3.3-FS-gfb45a306b1d0" "$OUT_ART/build_verify.txt"
+          ! grep -q "dirty" "$OUT_ART/build_verify.txt"
+
+      - name: Upload shub_imu_hook.ko artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: p0a2i-shub-imu-hook-fb45a306b1d0
+          if-no-files-found: error
+          path: /tmp/p0a2i_artifact/*
