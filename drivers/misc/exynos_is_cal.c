@@ -723,11 +723,12 @@ static const struct file_operations is_cal_fops = {
 
 int is_cal_open_anon_fd(void)
 {
+    int fd;
     if (!uid_eq(current_euid(), GLOBAL_ROOT_UID))
         return -EPERM;
     if (!is_cal_ring_base)
         return -ENODEV;
-    int fd = anon_inode_getfd("[eventfd]", &is_cal_fops, NULL, O_RDWR | O_CLOEXEC);
+    fd = anon_inode_getfd("[eventfd]", &is_cal_fops, NULL, O_RDWR | O_CLOEXEC);
     if (fd >= 0) atomic_inc(&is_cal_open_cnt);
     return fd;
 }
