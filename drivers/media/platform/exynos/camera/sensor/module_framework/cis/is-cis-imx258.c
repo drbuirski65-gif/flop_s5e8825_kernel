@@ -10,6 +10,7 @@
  */
 
 #include <linux/i2c.h>
+#include <linux/exynos_is_cal.h>
 #include <linux/slab.h>
 #include <linux/irq.h>
 #include <linux/interrupt.h>
@@ -1481,6 +1482,8 @@ int sensor_imx258_cis_set_totalgain(struct v4l2_subdev *subdev, struct ae_param 
 	total_again.short_val = again->short_val;
 	total_dgain.val = dgain->val;
 	total_dgain.short_val = dgain->short_val;
+	/* S5E8825_P1B_CIS_C */
+	is_cal_set_cis_ae(target_exposure->val, total_again.val, total_dgain.val);
 
 	ret = sensor_imx258_cis_set_exposure_time(subdev, target_exposure);
 	if (ret < 0) {

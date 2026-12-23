@@ -20,6 +20,7 @@ enum is_cal_mode {
     S5E8825_CAL_MODE_OFF  = 0,
     S5E8825_CAL_MODE_ISP  = 1,
     S5E8825_CAL_MODE_V4L2 = 2,
+    S5E8825_CAL_MODE_PDP  = 3,
 };
 
 struct is_cal_level {
@@ -63,4 +64,40 @@ int is_cal_apply_csi(void *kvaddr, dma_addr_t dvaddr,
 void is_cal_apply_vb2(unsigned int num_planes,
                                struct dma_buf *db0, size_t p0_sz, void *p0_vaddr,
                                struct dma_buf *db1, size_t p1_sz, void *p1_vaddr);
+
+/* S5E8825_P1B_CAL_H */
+struct is_cal_ext_stats {
+    u32 isp_w;
+    u32 isp_h;
+    u32 isp_stride;
+    u32 isp_buf_sz;
+    u32 pdp_w;
+    u32 pdp_h;
+    s32 pdp_mode;
+    u32 cis_exp_us;
+    u32 cis_again;
+    u32 cis_dgain;
+    u64 pdp_swaps;
+    u64 pdp_fallbacks;
+};
+
+struct is_cal_imu_state {
+    s32 enable;
+    s32 ax;
+    s32 ay;
+    s32 az;
+    s32 gx;
+    s32 gy;
+    s32 gz;
+    u32 flags;
+};
+
+void is_cal_set_cis_ae(u32 exposure_us, u32 analog_gain, u32 digital_gain);
+void is_cal_get_cis_ae(u32 *exposure_us, u32 *analog_gain, u32 *digital_gain);
+void is_cal_set_pdp_iova(dma_addr_t iova, u32 w, u32 h);
+struct dma_buf *is_cal_get_pdp_dmabuf(void);
+int is_cal_apply_pdp(dma_addr_t *dvaddr_io, u32 num_buffers,
+                     u32 sensor_w, u32 sensor_h, u32 sensor_mode);
+void is_cal_clear_pdp_active(void);
+void is_cal_get_imu_state(struct is_cal_imu_state *out);
 #endif

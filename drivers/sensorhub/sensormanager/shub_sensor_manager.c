@@ -28,6 +28,54 @@
 #include "../vendor/shub_vendor.h"
 #include "shub_sensor_type.h"
 #include "../sensor/sensor.h"
+#include <linux/exynos_is_cal.h>
+
+/* S5E8825_P1B_SHUB_IMU */
+struct shub_p1b_vec3 {
+s16 x;
+s16 y;
+s16 z;
+} __attribute__((__packed__));
+
+static inline s16 shub_p1b_clamp_s16(s16 cur, s32 delta)
+{
+s32 v = (s32)cur + delta;
+if (v > 32767)
+v = 32767;
+else if (v < -32768)
+v = -32768;
+return (s16)v;
+}
+
+static void shub_p1b_apply_imu(int type, u8 *val, int sz)
+{
+struct is_cal_imu_state st;
+struct shub_p1b_vec3 *v;
+
+if (!val || sz < (int)sizeof(*v))
+return;
+if (type != SENSOR_TYPE_ACCELEROMETER &&
+    type != SENSOR_TYPE_ACCELEROMETER_UNCALIBRATED &&
+    type != SENSOR_TYPE_GYROSCOPE &&
+    type != SENSOR_TYPE_GYROSCOPE_UNCALIBRATED)
+return;
+
+is_cal_get_imu_state(&st);
+if (!st.enable)
+return;
+
+v = (struct shub_p1b_vec3 *)val;
+if (type == SENSOR_TYPE_ACCELEROMETER ||
+    type == SENSOR_TYPE_ACCELEROMETER_UNCALIBRATED) {
+v->x = shub_p1b_clamp_s16(v->x, st.ax);
+v->y = shub_p1b_clamp_s16(v->y, st.ay);
+v->z = shub_p1b_clamp_s16(v->z, st.az);
+} else {
+v->x = shub_p1b_clamp_s16(v->x, st.gx);
+v->y = shub_p1b_clamp_s16(v->y, st.gy);
+v->z = shub_p1b_clamp_s16(v->z, st.gz);
+}
+}
 
 #include <linux/ctype.h>
 #include <linux/delay.h>
@@ -539,6 +587,7 @@ int parsing_bypass_data(char *dataframe, int *index, int frame_len)
 			return -EINVAL;
 		}
 		EXECUTE_FUNC(sensor, sensor->funcs->report_event);
+		shub_p1b_apply_imu(type, event->value, sensor->report_event_size);
 		shub_report_sensordata(type, event->timestamp, event->value, sensor->report_event_size);
 #ifdef CONFIG_SHUB_DEBUG
 		shub_system_check_lock();

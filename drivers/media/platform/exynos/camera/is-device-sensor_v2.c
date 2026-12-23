@@ -11,6 +11,7 @@
  */
 
 #include <linux/module.h>
+#include <linux/exynos_is_cal.h>
 #include <linux/delay.h>
 #include <linux/kernel.h>
 #include <linux/errno.h>
@@ -2597,6 +2598,9 @@ static int is_sensor_s_fmt(void *device, struct is_queue *iq)
 		goto p_err;
 	}
 
+	/* S5E8825_P1B_SEN_VOTF */
+	if (ids->cfg && ids->position == SENSOR_POSITION_FRONT)
+		ids->cfg->votf = (atomic_read(&is_cal_mode) == S5E8825_CAL_MODE_PDP) ? 1 : 0;
 	ret = v4l2_subdev_call(subdev_csi, pad, set_fmt, &pad_cfg, &subdev_format);
 	if (ret) {
 		merr("v4l2_csi_call(s_format) is fail(%d)", ids, ret);

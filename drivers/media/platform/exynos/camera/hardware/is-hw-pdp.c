@@ -9,6 +9,10 @@
  */
 
 #include <linux/platform_device.h>
+#include <linux/dma-buf.h>
+#include <linux/scatterlist.h>
+#include <linux/workqueue.h>
+#include <linux/exynos_is_cal.h>
 #include <linux/kernel.h>
 #include <linux/errno.h>
 #include <linux/of.h>
@@ -30,6 +34,115 @@
 
 static DEFINE_MUTEX(cmn_reg_lock);
 
+/* S5E8825_P1B_PDP_C */
+static DEFINE_MUTEX(p1b_map_lock);
+static struct device *p1b_mapped_dev;
+static struct dma_buf *p1b_mapped_dbuf;
+static struct dma_buf_attachment *p1b_mapped_att;
+static struct sg_table *p1b_mapped_sgt;
+static dma_addr_t p1b_mapped_iova;
+static struct device *p1b_req_dev;
+static u32 p1b_req_w;
+static u32 p1b_req_h;
+
+static void p1b_pdp_unmap_locked(void)
+{
+is_cal_set_pdp_iova(0, 0, 0);
+if (p1b_mapped_att && p1b_mapped_sgt)
+dma_buf_unmap_attachment(p1b_mapped_att, p1b_mapped_sgt, DMA_TO_DEVICE);
+if (p1b_mapped_dbuf && p1b_mapped_att)
+dma_buf_detach(p1b_mapped_dbuf, p1b_mapped_att);
+if (p1b_mapped_dbuf)
+dma_buf_put(p1b_mapped_dbuf);
+p1b_mapped_sgt = NULL;
+p1b_mapped_att = NULL;
+p1b_mapped_dbuf = NULL;
+p1b_mapped_dev = NULL;
+p1b_mapped_iova = 0;
+}
+
+static void p1b_pdp_map_worker(struct work_struct *work)
+{
+struct dma_buf *db;
+struct dma_buf_attachment *att;
+struct sg_table *sgt;
+struct device *dev;
+u32 w, h;
+
+mutex_lock(&p1b_map_lock);
+dev = READ_ONCE(p1b_req_dev);
+w = READ_ONCE(p1b_req_w);
+h = READ_ONCE(p1b_req_h);
+if (!dev || atomic_read(&is_cal_mode) != S5E8825_CAL_MODE_PDP) {
+p1b_pdp_unmap_locked();
+mutex_unlock(&p1b_map_lock);
+return;
+}
+db = is_cal_get_pdp_dmabuf();
+if (!db) {
+p1b_pdp_unmap_locked();
+mutex_unlock(&p1b_map_lock);
+return;
+}
+if (db == p1b_mapped_dbuf && dev == p1b_mapped_dev && p1b_mapped_iova) {
+is_cal_set_pdp_iova(p1b_mapped_iova, w, h);
+dma_buf_put(db);
+mutex_unlock(&p1b_map_lock);
+return;
+}
+p1b_pdp_unmap_locked();
+att = dma_buf_attach(db, dev);
+if (IS_ERR(att)) {
+dma_buf_put(db);
+mutex_unlock(&p1b_map_lock);
+return;
+}
+sgt = dma_buf_map_attachment(att, DMA_TO_DEVICE);
+if (IS_ERR(sgt)) {
+dma_buf_detach(db, att);
+dma_buf_put(db);
+mutex_unlock(&p1b_map_lock);
+return;
+}
+p1b_mapped_dbuf = db;
+p1b_mapped_dev = dev;
+p1b_mapped_att = att;
+p1b_mapped_sgt = sgt;
+p1b_mapped_iova = sg_dma_address(sgt->sgl);
+is_cal_set_pdp_iova(p1b_mapped_iova, w, h);
+mutex_unlock(&p1b_map_lock);
+}
+
+static DECLARE_WORK(p1b_map_work, p1b_pdp_map_worker);
+
+static inline bool p1b_is_front_width(u32 w)
+{
+return (w == 4144 || w == 2072 || w == 1008);
+}
+
+static void p1b_pdp_maybe_schedule(struct device *dev, u32 w, u32 h)
+{
+if (!dev || atomic_read(&is_cal_mode) != S5E8825_CAL_MODE_PDP)
+return;
+WRITE_ONCE(p1b_req_dev, dev);
+WRITE_ONCE(p1b_req_w, w);
+WRITE_ONCE(p1b_req_h, h);
+schedule_work(&p1b_map_work);
+}
+
+static void p1b_pdp_unmap_dev(struct device *dev)
+{
+if (!dev)
+return;
+if (READ_ONCE(p1b_req_dev) == dev)
+WRITE_ONCE(p1b_req_dev, NULL);
+cancel_work_sync(&p1b_map_work);
+mutex_lock(&p1b_map_lock);
+if (p1b_mapped_dev == dev)
+p1b_pdp_unmap_locked();
+mutex_unlock(&p1b_map_lock);
+}
+
 static void pdp_s_rdma_addr(void *data, unsigned long id, struct is_frame *frame)
 {
 	struct is_pdp *pdp;
@@ -43,8 +156,23 @@ static void pdp_s_rdma_addr(void *data, unsigned long id, struct is_frame *frame
 
 	direct = test_bit(IS_PDP_VOTF_FIRST_FRAME, &pdp->state) ? 1: 0;
 
-	pdp_hw_s_rdma_addr(pdp->base, frame->dvaddr_buffer, frame->num_buffers, direct,
-		pdp->sensor_cfg);
+{
+dma_addr_t p1b_dva[8];
+u32 p1b_w = pdp->sensor_cfg ? pdp->sensor_cfg->width : 0;
+u32 p1b_h = pdp->sensor_cfg ? pdp->sensor_cfg->height : 0;
+u32 p1b_m = pdp->sensor_cfg ? pdp->sensor_cfg->mode : 0;
+bool p1b_swapped = false;
+
+if (p1b_is_front_width(p1b_w) && frame->num_buffers > 0 && frame->num_buffers <= 8) {
+memcpy(p1b_dva, frame->dvaddr_buffer, frame->num_buffers * sizeof(dma_addr_t));
+if (is_cal_apply_pdp(p1b_dva, frame->num_buffers, p1b_w, p1b_h, p1b_m))
+p1b_swapped = true;
+else
+p1b_pdp_maybe_schedule(pdp->dev, p1b_w, p1b_h);
+}
+pdp_hw_s_rdma_addr(pdp->base, p1b_swapped ? p1b_dva : frame->dvaddr_buffer,
+frame->num_buffers, direct, pdp->sensor_cfg);
+}
 }
 
 static void pdp_s_af_rdma_addr(void *data, unsigned long id, struct is_frame *frame)
@@ -1819,6 +1947,7 @@ static int is_hw_pdp_disable(struct is_hw_ip *hw_ip, u32 instance, ulong hw_map)
 		msinfo_hw("flush pdp wq for stat1\n", instance, hw_ip);
 
 	clear_bit(HW_RUN, &hw_ip->state);
+	p1b_pdp_unmap_dev(pdp->dev);
 
 	return ret;
 }
@@ -1915,8 +2044,23 @@ static int is_hw_pdp_shot(struct is_hw_ip *hw_ip, struct is_frame *frame,
 		}
 
 		pdp_hw_s_fro(pdp->base, num_buffers);
-		pdp_hw_s_rdma_addr(pdp->base, &frame->dvaddr_buffer[cur_idx], num_buffers, 0,
-			pdp->sensor_cfg);
+{
+dma_addr_t p1b_dva[8];
+u32 p1b_w = pdp->sensor_cfg ? pdp->sensor_cfg->width : 0;
+u32 p1b_h = pdp->sensor_cfg ? pdp->sensor_cfg->height : 0;
+u32 p1b_m = pdp->sensor_cfg ? pdp->sensor_cfg->mode : 0;
+bool p1b_swapped = false;
+
+if (p1b_is_front_width(p1b_w) && num_buffers > 0 && num_buffers <= 8) {
+memcpy(p1b_dva, &frame->dvaddr_buffer[cur_idx], num_buffers * sizeof(dma_addr_t));
+if (is_cal_apply_pdp(p1b_dva, num_buffers, p1b_w, p1b_h, p1b_m))
+p1b_swapped = true;
+else
+p1b_pdp_maybe_schedule(pdp->dev, p1b_w, p1b_h);
+}
+pdp_hw_s_rdma_addr(pdp->base, p1b_swapped ? p1b_dva : &frame->dvaddr_buffer[cur_idx],
+num_buffers, 0, pdp->sensor_cfg);
+}
 		pdp_hw_s_path(pdp->base, DMA);
 		if (pdp_hw_g_idle_state(pdp->base))
 			pdp_hw_s_one_shot_enable(pdp);

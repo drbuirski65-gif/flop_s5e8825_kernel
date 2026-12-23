@@ -78,12 +78,9 @@ build() {
 
     check_build_log
 
-    if [ "$IS_RELEASE" = "1" ]; then
-        VERSION_STR="\"-Floppy-$FK_VER-$FK_TYPE_SHORT-release\""
-        VERSION_NOAUTO="1"
-    else
-        VERSION_STR="\"-Floppy-$FK_VER-$FK_TYPE_SHORT\""
-    fi
+    # S5E8825_P1B_UNAME
+    VERSION_STR="\"-26815295\""
+    VERSION_NOAUTO="1"
 
     rm -f "$OUT_KERNEL"
 
