@@ -20,6 +20,12 @@
 #include <linux/dma-mapping.h>
 #include <linux/exynos_is_cal.h>
 #include <linux/spinlock.h>
+#include <linux/slab.h>
+#include <linux/ktime.h>
+#include <linux/reboot.h>
+#include <linux/suspend.h>
+#include <linux/wait.h>
+#include <linux/poll.h>
 
 struct s5e8825_cal_map_ctx {
     void *vaddr;
@@ -497,102 +503,189 @@ struct is_cal_stats {
 #define IS_CAL_IOC_SET_KEEPBOT _IOW(IS_CAL_IOC_MAGIC, 7, int)
 #define IS_CAL_IOC_SET_BLEND   _IOW(IS_CAL_IOC_MAGIC, 8, int)
 #define IS_CAL_IOC_GET_STATS   _IOR(IS_CAL_IOC_MAGIC, 9, struct is_cal_stats)
-/* S5E8825_P1B_CAL_C */
+/* S5E8825_P1B_CAL_C_V2 */
 static DEFINE_SPINLOCK(is_cal_pdp_lock);
-static struct dma_buf *is_cal_pdp_dbuf;
-static atomic64_t is_cal_pdp_iova = ATOMIC64_INIT(0);
-static atomic_t is_cal_pdp_buf_w = ATOMIC_INIT(0);
-static atomic_t is_cal_pdp_buf_h = ATOMIC_INIT(0);
-static atomic_t is_cal_pdp_w = ATOMIC_INIT(0);
-static atomic_t is_cal_pdp_h = ATOMIC_INIT(0);
-static atomic_t is_cal_pdp_mode = ATOMIC_INIT(-1);
-static atomic64_t stat_pdp_swaps = ATOMIC64_INIT(0);
-static atomic64_t stat_pdp_fallbacks = ATOMIC64_INIT(0);
-static atomic_t cis_exp_us = ATOMIC_INIT(16667);
-static atomic_t cis_again = ATOMIC_INIT(1000);
-static atomic_t cis_dgain = ATOMIC_INIT(1000);
-static atomic_t is_cal_open_cnt = ATOMIC_INIT(0);
+static struct dma_buf *is_cal_pdp_dbuf[IS_CAL_P1B_SLOTS];
+static u32 is_cal_pdp_req_w[IS_CAL_P1B_SLOTS], is_cal_pdp_req_h[IS_CAL_P1B_SLOTS];
+static atomic64_t is_cal_pdp_iova[IS_CAL_P1B_SLOTS] = { ATOMIC64_INIT(0), ATOMIC64_INIT(0) };
+static atomic64_t is_cal_pdp_map_sz[IS_CAL_P1B_SLOTS] = { ATOMIC64_INIT(0), ATOMIC64_INIT(0) };
+static atomic_t is_cal_pdp_buf_w[IS_CAL_P1B_SLOTS] = { ATOMIC_INIT(0), ATOMIC_INIT(0) };
+static atomic_t is_cal_pdp_buf_h[IS_CAL_P1B_SLOTS] = { ATOMIC_INIT(0), ATOMIC_INIT(0) };
+static atomic_t is_cal_pdp_active_slot = ATOMIC_INIT(0), is_cal_open_cnt = ATOMIC_INIT(0);
+static atomic_t is_cal_pdp_w = ATOMIC_INIT(0), is_cal_pdp_h = ATOMIC_INIT(0);
+static atomic_t is_cal_pdp_stride = ATOMIC_INIT(0), is_cal_pdp_hwfmt = ATOMIC_INIT(0);
+static atomic_t is_cal_pdp_fps = ATOMIC_INIT(30), is_cal_pdp_mode = ATOMIC_INIT(-1);
+static atomic_t is_cal_pdp_stream_active = ATOMIC_INIT(0), is_cal_pdp_geom_seq = ATOMIC_INIT(0);
+static atomic_t is_cal_pdp_geom_ready_seq = ATOMIC_INIT(0), is_cal_pdp_events = ATOMIC_INIT(0);
+static atomic_t is_cal_pdp_diag_faults = ATOMIC_INIT(0);
+static atomic64_t is_cal_pdp_frame_seq = ATOMIC64_INIT(0);
+static atomic64_t stat_pdp_swaps = ATOMIC64_INIT(0), stat_pdp_fallbacks = ATOMIC64_INIT(0);
+static atomic_t cis_exp_us = ATOMIC_INIT(16667), cis_again = ATOMIC_INIT(1000), cis_dgain = ATOMIC_INIT(1000);
 static DEFINE_SPINLOCK(is_cal_imu_lock);
 static struct is_cal_imu_state is_cal_imu_cur;
+static DECLARE_WAIT_QUEUE_HEAD(is_cal_p1b_wq);
+static DEFINE_SPINLOCK(is_cal_diag_lock);
+static struct is_cal_p1b_diag_entry is_cal_diag_ring[IS_CAL_DIAG_RING_SIZE];
+static u32 is_cal_diag_head, is_cal_diag_total;
+static void (*is_cal_p1b_stop_cb)(void);
+static atomic_t is_cal_notifiers_inited = ATOMIC_INIT(0);
 
-void is_cal_set_cis_ae(u32 exposure_us, u32 analog_gain, u32 digital_gain)
+void is_cal_p1b_register_stop_cb(void (*cb)(void)) { WRITE_ONCE(is_cal_p1b_stop_cb, cb); }
+EXPORT_SYMBOL_GPL(is_cal_p1b_register_stop_cb);
+
+static void is_cal_p1b_invoke_stop_cb(void)
 {
-    if (exposure_us) atomic_set(&cis_exp_us, (int)exposure_us);
-    if (analog_gain) atomic_set(&cis_again, (int)analog_gain);
-    if (digital_gain) atomic_set(&cis_dgain, (int)digital_gain);
+    void (*cb)(void) = READ_ONCE(is_cal_p1b_stop_cb);
+    if (cb)
+        cb();
+}
+
+void is_cal_p1b_diag_record(u32 code, u32 a, u32 b)
+{
+    unsigned long flags;
+    struct is_cal_p1b_diag_entry *e;
+    spin_lock_irqsave(&is_cal_diag_lock, flags);
+    e = &is_cal_diag_ring[is_cal_diag_head % IS_CAL_DIAG_RING_SIZE];
+    e->ts_ns = ktime_get_ns();
+    e->code = code; e->a = a; e->b = b; e->pad = 0;
+    is_cal_diag_head = (is_cal_diag_head + 1U) % IS_CAL_DIAG_RING_SIZE;
+    is_cal_diag_total++;
+    spin_unlock_irqrestore(&is_cal_diag_lock, flags);
+    if (code >= 0xE000U)
+        atomic_inc(&is_cal_pdp_diag_faults);
+}
+EXPORT_SYMBOL_GPL(is_cal_p1b_diag_record);
+
+void is_cal_p1b_notify_event(u32 evt_mask, u32 w, u32 h, u32 stride,
+                             u32 hwfmt, u32 fps, s32 mode, u32 active)
+{
+    u32 ow = (u32)atomic_read(&is_cal_pdp_w), oh = (u32)atomic_read(&is_cal_pdp_h);
+    if (w && h) {
+        atomic_set(&is_cal_pdp_w, (int)w);
+        atomic_set(&is_cal_pdp_h, (int)h);
+        if (stride) atomic_set(&is_cal_pdp_stride, (int)stride);
+        if (hwfmt) atomic_set(&is_cal_pdp_hwfmt, (int)hwfmt);
+        if (fps) atomic_set(&is_cal_pdp_fps, (int)fps);
+        if (mode >= 0) atomic_set(&is_cal_pdp_mode, (int)mode);
+        if (w != ow || h != oh) {
+            atomic_inc(&is_cal_pdp_geom_seq);
+            evt_mask |= IS_CAL_EVT_GEOM_CHANGE;
+        }
+    }
+    if (evt_mask & IS_CAL_EVT_PDP_OPEN) atomic_set(&is_cal_pdp_stream_active, 1);
+    else if (evt_mask & IS_CAL_EVT_PDP_CLOSE) atomic_set(&is_cal_pdp_stream_active, 0);
+    else if (active <= 1U) atomic_set(&is_cal_pdp_stream_active, (int)active);
+    if (evt_mask & IS_CAL_EVT_FRAME_DONE) atomic64_inc(&is_cal_pdp_frame_seq);
+    if (evt_mask) {
+        atomic_or((int)evt_mask, &is_cal_pdp_events);
+        wake_up_interruptible(&is_cal_p1b_wq);
+    }
+}
+EXPORT_SYMBOL_GPL(is_cal_p1b_notify_event);
+
+void is_cal_set_cis_ae(u32 e, u32 a, u32 d)
+{
+    if (e) atomic_set(&cis_exp_us, (int)e);
+    if (a) atomic_set(&cis_again, (int)a);
+    if (d) atomic_set(&cis_dgain, (int)d);
 }
 EXPORT_SYMBOL_GPL(is_cal_set_cis_ae);
 
-void is_cal_get_cis_ae(u32 *exposure_us, u32 *analog_gain, u32 *digital_gain)
+void is_cal_get_cis_ae(u32 *e, u32 *a, u32 *d)
 {
-    if (exposure_us) *exposure_us = (u32)atomic_read(&cis_exp_us);
-    if (analog_gain) *analog_gain = (u32)atomic_read(&cis_again);
-    if (digital_gain) *digital_gain = (u32)atomic_read(&cis_dgain);
+    if (e) *e = (u32)atomic_read(&cis_exp_us);
+    if (a) *a = (u32)atomic_read(&cis_again);
+    if (d) *d = (u32)atomic_read(&cis_dgain);
 }
 EXPORT_SYMBOL_GPL(is_cal_get_cis_ae);
 
+void is_cal_set_pdp_slot_iova(u32 slot, dma_addr_t iova, u64 mapped_sz, u32 w, u32 h)
+{
+    if (slot >= IS_CAL_P1B_SLOTS) return;
+    atomic_set(&is_cal_pdp_buf_w[slot], (int)w);
+    atomic_set(&is_cal_pdp_buf_h[slot], (int)h);
+    atomic64_set(&is_cal_pdp_map_sz[slot], (s64)mapped_sz);
+    smp_wmb();
+    atomic64_set(&is_cal_pdp_iova[slot], (s64)iova);
+}
+EXPORT_SYMBOL_GPL(is_cal_set_pdp_slot_iova);
+
 void is_cal_set_pdp_iova(dma_addr_t iova, u32 w, u32 h)
 {
-    atomic_set(&is_cal_pdp_buf_w, (int)w);
-    atomic_set(&is_cal_pdp_buf_h, (int)h);
-    smp_wmb();
-    atomic64_set(&is_cal_pdp_iova, (s64)iova);
+    u64 sz = (u64)atomic64_read(&is_cal_pdp_map_sz[0]);
+    is_cal_set_pdp_slot_iova(0, iova, iova ? sz : 0, w, h);
 }
 EXPORT_SYMBOL_GPL(is_cal_set_pdp_iova);
 
-struct dma_buf *is_cal_get_pdp_dmabuf(void)
+struct dma_buf *is_cal_get_pdp_dmabuf_slot(u32 slot, u32 *ow, u32 *oh)
 {
     unsigned long flags;
     struct dma_buf *db;
+    if (slot >= IS_CAL_P1B_SLOTS) return NULL;
     spin_lock_irqsave(&is_cal_pdp_lock, flags);
-    db = is_cal_pdp_dbuf;
-    if (db)
+    db = is_cal_pdp_dbuf[slot];
+    if (db) {
         get_dma_buf(db);
+        if (ow) *ow = is_cal_pdp_req_w[slot];
+        if (oh) *oh = is_cal_pdp_req_h[slot];
+    }
     spin_unlock_irqrestore(&is_cal_pdp_lock, flags);
     return db;
 }
+EXPORT_SYMBOL_GPL(is_cal_get_pdp_dmabuf_slot);
+
+struct dma_buf *is_cal_get_pdp_dmabuf(void) { return is_cal_get_pdp_dmabuf_slot(0, NULL, NULL); }
 EXPORT_SYMBOL_GPL(is_cal_get_pdp_dmabuf);
+
+u32 is_cal_get_pdp_active_slot(void)
+{
+    u32 s = (u32)atomic_read(&is_cal_pdp_active_slot);
+    return (s < IS_CAL_P1B_SLOTS) ? s : 0U;
+}
+EXPORT_SYMBOL_GPL(is_cal_get_pdp_active_slot);
 
 void is_cal_clear_pdp_active(void)
 {
     unsigned long flags;
-    struct dma_buf *old;
-    atomic64_set(&is_cal_pdp_iova, 0);
-    atomic_set(&is_cal_pdp_buf_w, 0);
-    atomic_set(&is_cal_pdp_buf_h, 0);
+    struct dma_buf *old[IS_CAL_P1B_SLOTS];
+    int i;
+    for (i = 0; i < IS_CAL_P1B_SLOTS; i++) {
+        atomic64_set(&is_cal_pdp_iova[i], 0);
+        atomic64_set(&is_cal_pdp_map_sz[i], 0);
+        atomic_set(&is_cal_pdp_buf_w[i], 0);
+        atomic_set(&is_cal_pdp_buf_h[i], 0);
+    }
+    atomic_set(&is_cal_pdp_active_slot, 0);
     spin_lock_irqsave(&is_cal_pdp_lock, flags);
-    old = is_cal_pdp_dbuf;
-    is_cal_pdp_dbuf = NULL;
+    for (i = 0; i < IS_CAL_P1B_SLOTS; i++) {
+        old[i] = is_cal_pdp_dbuf[i];
+        is_cal_pdp_dbuf[i] = NULL;
+        is_cal_pdp_req_w[i] = 0;
+        is_cal_pdp_req_h[i] = 0;
+    }
     spin_unlock_irqrestore(&is_cal_pdp_lock, flags);
-    if (old)
-        dma_buf_put(old);
+    for (i = 0; i < IS_CAL_P1B_SLOTS; i++)
+        if (old[i]) dma_buf_put(old[i]);
 }
 EXPORT_SYMBOL_GPL(is_cal_clear_pdp_active);
 
-int is_cal_apply_pdp(dma_addr_t *dvaddr_io, u32 num_buffers,
-                     u32 sensor_w, u32 sensor_h, u32 sensor_mode)
+int is_cal_apply_pdp(dma_addr_t *dv, u32 n, u32 sw, u32 sh, u32 sm)
 {
     dma_addr_t iova;
-    u32 bw, bh, i;
-    atomic_set(&is_cal_pdp_w, (int)sensor_w);
-    atomic_set(&is_cal_pdp_h, (int)sensor_h);
-    atomic_set(&is_cal_pdp_mode, (int)sensor_mode);
-    if (atomic_read(&is_cal_mode) != S5E8825_CAL_MODE_PDP)
-        return 0;
-    if (!dvaddr_io || num_buffers == 0 || sensor_w == 0 || sensor_h == 0) {
-        atomic64_inc(&stat_pdp_fallbacks);
-        return 0;
-    }
-    iova = (dma_addr_t)atomic64_read(&is_cal_pdp_iova);
+    u32 sl, bw, bh, i;
+    atomic_set(&is_cal_pdp_w, (int)sw);
+    atomic_set(&is_cal_pdp_h, (int)sh);
+    atomic_set(&is_cal_pdp_mode, (int)sm);
+    if (atomic_read(&is_cal_mode) != S5E8825_CAL_MODE_PDP) return 0;
+    if (!dv || !n || !sw || !sh) { atomic64_inc(&stat_pdp_fallbacks); return 0; }
+    sl = is_cal_get_pdp_active_slot();
+    iova = (dma_addr_t)atomic64_read(&is_cal_pdp_iova[sl]);
+    if (!iova && sl) { sl = 0U; iova = (dma_addr_t)atomic64_read(&is_cal_pdp_iova[0]); }
     smp_rmb();
-    bw = (u32)atomic_read(&is_cal_pdp_buf_w);
-    bh = (u32)atomic_read(&is_cal_pdp_buf_h);
-    if (!iova || (bw && bw != sensor_w) || (bh && bh != sensor_h)) {
-        atomic64_inc(&stat_pdp_fallbacks);
-        return 0;
-    }
-    for (i = 0; i < num_buffers; i++)
-        dvaddr_io[i] = iova;
+    bw = (u32)atomic_read(&is_cal_pdp_buf_w[sl]);
+    bh = (u32)atomic_read(&is_cal_pdp_buf_h[sl]);
+    if (!iova || (bw && bw != sw) || (bh && bh != sh)) { atomic64_inc(&stat_pdp_fallbacks); return 0; }
+    for (i = 0; i < n; i++) dv[i] = iova;
     atomic64_inc(&stat_pdp_swaps);
     return 1;
 }
@@ -601,17 +694,52 @@ EXPORT_SYMBOL_GPL(is_cal_apply_pdp);
 void is_cal_get_imu_state(struct is_cal_imu_state *out)
 {
     unsigned long flags;
-    if (!out)
-        return;
+    if (!out) return;
     spin_lock_irqsave(&is_cal_imu_lock, flags);
     *out = is_cal_imu_cur;
     spin_unlock_irqrestore(&is_cal_imu_lock, flags);
 }
 EXPORT_SYMBOL_GPL(is_cal_get_imu_state);
 
+static int is_cal_pm_notify(struct notifier_block *nb, unsigned long act, void *d)
+{
+    if ((act == PM_SUSPEND_PREPARE || act == PM_HIBERNATION_PREPARE) &&
+        atomic_read(&is_cal_mode) == S5E8825_CAL_MODE_PDP) {
+        is_cal_p1b_diag_record(0x1001U, (u32)act, 0);
+        atomic_set(&is_cal_mode, S5E8825_CAL_MODE_OFF);
+        is_cal_p1b_invoke_stop_cb();
+    }
+    return NOTIFY_DONE;
+}
+
+static int is_cal_reboot_notify(struct notifier_block *nb, unsigned long act, void *d)
+{
+    is_cal_p1b_diag_record(0x1002U, (u32)act, 0);
+    atomic_set(&is_cal_mode, S5E8825_CAL_MODE_OFF);
+    is_cal_p1b_invoke_stop_cb();
+    return NOTIFY_DONE;
+}
+
+static struct notifier_block is_cal_pm_nb = { .notifier_call = is_cal_pm_notify };
+static struct notifier_block is_cal_reboot_nb = { .notifier_call = is_cal_reboot_notify };
+
+static void is_cal_init_notifiers_once(void)
+{
+    if (atomic_cmpxchg(&is_cal_notifiers_inited, 0, 1) == 0) {
+        register_pm_notifier(&is_cal_pm_nb);
+        register_reboot_notifier(&is_cal_reboot_nb);
+    }
+}
+
 #define IS_CAL_IOC_GET_EXT_STATS _IOR(IS_CAL_IOC_MAGIC, 10, struct is_cal_ext_stats)
 #define IS_CAL_IOC_SET_PDP_FD    _IOW(IS_CAL_IOC_MAGIC, 11, int)
 #define IS_CAL_IOC_SET_IMU       _IOW(IS_CAL_IOC_MAGIC, 12, struct is_cal_imu_state)
+#define IS_CAL_IOC_SET_PDP_SLOT  _IOW(IS_CAL_IOC_MAGIC, 13, struct is_cal_pdp_slot_req)
+#define IS_CAL_IOC_FLIP_BUF      _IOW(IS_CAL_IOC_MAGIC, 14, int)
+#define IS_CAL_IOC_GET_P1B_INFO  _IOR(IS_CAL_IOC_MAGIC, 15, struct is_cal_p1b_info)
+#define IS_CAL_IOC_GEOM_READY    _IOW(IS_CAL_IOC_MAGIC, 16, int)
+#define IS_CAL_IOC_DRAIN_IDLE    _IO(IS_CAL_IOC_MAGIC, 17)
+#define IS_CAL_IOC_GET_DIAG      _IOR(IS_CAL_IOC_MAGIC, 18, struct is_cal_p1b_diag_log)
 
 static long is_cal_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
@@ -664,31 +792,96 @@ static long is_cal_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
         spin_unlock_irqrestore(&is_cal_imu_lock, flags);
         return 0;
     }
+    if (cmd == IS_CAL_IOC_SET_PDP_SLOT) {
+        struct is_cal_pdp_slot_req req;
+        unsigned long flags;
+        struct dma_buf *nb = NULL, *old;
+        u32 sl;
+        if (copy_from_user(&req, (void __user *)arg, sizeof(req))) return -EFAULT;
+        if (req.slot < 0 || req.slot >= IS_CAL_P1B_SLOTS) return -EINVAL;
+        sl = (u32)req.slot;
+        if (req.fd >= 0) { nb = dma_buf_get(req.fd); if (IS_ERR(nb)) return PTR_ERR(nb); }
+        atomic64_set(&is_cal_pdp_iova[sl], 0);
+        atomic64_set(&is_cal_pdp_map_sz[sl], 0);
+        spin_lock_irqsave(&is_cal_pdp_lock, flags);
+        old = is_cal_pdp_dbuf[sl]; is_cal_pdp_dbuf[sl] = nb;
+        is_cal_pdp_req_w[sl] = req.width; is_cal_pdp_req_h[sl] = req.height;
+        spin_unlock_irqrestore(&is_cal_pdp_lock, flags);
+        if (old) dma_buf_put(old);
+        is_cal_p1b_diag_record(0x0101U, sl, req.width);
+        return 0;
+    }
+    if (cmd == IS_CAL_IOC_GET_P1B_INFO) {
+        struct is_cal_p1b_info info;
+        u32 m = (atomic64_read(&is_cal_pdp_iova[0]) ? 1U : 0U) | (atomic64_read(&is_cal_pdp_iova[1]) ? 2U : 0U);
+        memset(&info, 0, sizeof(info));
+        info.abi_version = IS_CAL_P1B_ABI_VERSION;
+        info.active = (u32)atomic_read(&is_cal_pdp_stream_active);
+        info.pdp_w = (u32)atomic_read(&is_cal_pdp_w);
+        info.pdp_h = (u32)atomic_read(&is_cal_pdp_h);
+        info.pdp_stride = (u32)atomic_read(&is_cal_pdp_stride);
+        info.pdp_hwfmt = (u32)atomic_read(&is_cal_pdp_hwfmt);
+        info.pdp_fps = (u32)atomic_read(&is_cal_pdp_fps);
+        info.pdp_mode = atomic_read(&is_cal_pdp_mode);
+        info.active_slot = is_cal_get_pdp_active_slot();
+        info.slot_valid_mask = m;
+        info.geom_seq = (u32)atomic_read(&is_cal_pdp_geom_seq);
+        info.geom_ready_seq = (u32)atomic_read(&is_cal_pdp_geom_ready_seq);
+        info.events = (u32)atomic_xchg(&is_cal_pdp_events, 0);
+        info.diag_faults = (u32)atomic_read(&is_cal_pdp_diag_faults);
+        info.frame_seq = (u64)atomic64_read(&is_cal_pdp_frame_seq);
+        info.slot0_size = (u64)atomic64_read(&is_cal_pdp_map_sz[0]);
+        info.slot1_size = (u64)atomic64_read(&is_cal_pdp_map_sz[1]);
+        return copy_to_user((void __user *)arg, &info, sizeof(info)) ? -EFAULT : 0;
+    }
+    if (cmd == IS_CAL_IOC_DRAIN_IDLE) { is_cal_p1b_invoke_stop_cb(); return 0; }
+    if (cmd == IS_CAL_IOC_GET_DIAG) {
+        struct is_cal_p1b_diag_log *lg;
+        unsigned long flags;
+        u32 cnt, i, st;
+        int rc = 0;
+        lg = kzalloc(sizeof(*lg), GFP_KERNEL);
+        if (!lg) return -ENOMEM;
+        spin_lock_irqsave(&is_cal_diag_lock, flags);
+        cnt = is_cal_diag_total < IS_CAL_DIAG_RING_SIZE ? is_cal_diag_total : IS_CAL_DIAG_RING_SIZE;
+        st = is_cal_diag_total < IS_CAL_DIAG_RING_SIZE ? 0U : is_cal_diag_head;
+        lg->count = cnt; lg->total_written = is_cal_diag_total;
+        for (i = 0; i < cnt; i++) lg->entries[i] = is_cal_diag_ring[(st + i) % IS_CAL_DIAG_RING_SIZE];
+        spin_unlock_irqrestore(&is_cal_diag_lock, flags);
+        if (copy_to_user((void __user *)arg, lg, sizeof(*lg))) rc = -EFAULT;
+        kfree(lg);
+        return rc;
+    }
     if (copy_from_user(&val, (int __user *)arg, sizeof(val)))
         return -EFAULT;
     switch (cmd) {
     case IS_CAL_IOC_SET_MODE:
-        atomic_set(&is_cal_mode, val);
-        if (val == S5E8825_CAL_MODE_PDP)
-            WRITE_ONCE(is_cal_meta_en, 0);
+        if (val != S5E8825_CAL_MODE_PDP && atomic_read(&is_cal_mode) == S5E8825_CAL_MODE_PDP) {
+            atomic_set(&is_cal_mode, val); is_cal_p1b_invoke_stop_cb();
+        } else {
+            atomic_set(&is_cal_mode, val);
+        }
+        if (val == S5E8825_CAL_MODE_PDP) WRITE_ONCE(is_cal_meta_en, 0);
+        is_cal_p1b_diag_record(0x0100U, (u32)val, 0);
         return 0;
     case IS_CAL_IOC_SET_PDP_FD: {
         unsigned long flags;
         struct dma_buf *nb = NULL, *old;
-        if (val >= 0) {
-            nb = dma_buf_get(val);
-            if (IS_ERR(nb))
-                return PTR_ERR(nb);
-        }
-        atomic64_set(&is_cal_pdp_iova, 0);
+        if (val >= 0) { nb = dma_buf_get(val); if (IS_ERR(nb)) return PTR_ERR(nb); }
+        atomic64_set(&is_cal_pdp_iova[0], 0); atomic64_set(&is_cal_pdp_map_sz[0], 0);
         spin_lock_irqsave(&is_cal_pdp_lock, flags);
-        old = is_cal_pdp_dbuf;
-        is_cal_pdp_dbuf = nb;
+        old = is_cal_pdp_dbuf[0]; is_cal_pdp_dbuf[0] = nb; is_cal_pdp_req_w[0] = 0; is_cal_pdp_req_h[0] = 0;
         spin_unlock_irqrestore(&is_cal_pdp_lock, flags);
-        if (old)
-            dma_buf_put(old);
+        if (old) dma_buf_put(old);
         return 0;
     }
+    case IS_CAL_IOC_FLIP_BUF:
+        if (val < 0 || val >= IS_CAL_P1B_SLOTS) return -EINVAL;
+        atomic_set(&is_cal_pdp_active_slot, val);
+        return 0;
+    case IS_CAL_IOC_GEOM_READY:
+        atomic_set(&is_cal_pdp_geom_ready_seq, val);
+        return 0;
     case IS_CAL_IOC_SET_P2FLAGS: WRITE_ONCE(is_cal_flags, val); return 0;
     case IS_CAL_IOC_SET_META_EN: WRITE_ONCE(is_cal_meta_en, val); return 0;
     case IS_CAL_IOC_SET_ISO:     WRITE_ONCE(is_cal_meta_iso, val); return 0;
@@ -700,11 +893,18 @@ static long is_cal_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
     }
 }
 
+static __poll_t is_cal_poll(struct file *filp, poll_table *wait)
+{
+    poll_wait(filp, &is_cal_p1b_wq, wait);
+    return atomic_read(&is_cal_pdp_events) ? (EPOLLIN | EPOLLRDNORM) : 0;
+}
+
 static int is_cal_release(struct inode *inode, struct file *filp)
 {
     unsigned long flags;
     if (atomic_dec_and_test(&is_cal_open_cnt)) {
         atomic_set(&is_cal_mode, S5E8825_CAL_MODE_OFF);
+        is_cal_p1b_invoke_stop_cb();
         is_cal_clear_pdp_active();
         spin_lock_irqsave(&is_cal_imu_lock, flags);
         memset(&is_cal_imu_cur, 0, sizeof(is_cal_imu_cur));
@@ -712,22 +912,19 @@ static int is_cal_release(struct inode *inode, struct file *filp)
     }
     return 0;
 }
+
 static const struct file_operations is_cal_fops = {
-    .owner = THIS_MODULE,
-    .mmap  = is_cal_mmap,
-    .write = is_cal_write,
-    .release = is_cal_release,
-    .unlocked_ioctl = is_cal_ioctl,
-    .compat_ioctl = is_cal_ioctl,
+    .owner = THIS_MODULE, .mmap = is_cal_mmap, .write = is_cal_write,
+    .poll = is_cal_poll, .release = is_cal_release,
+    .unlocked_ioctl = is_cal_ioctl, .compat_ioctl = is_cal_ioctl,
 };
 
 int is_cal_open_anon_fd(void)
 {
     int fd;
-    if (!uid_eq(current_euid(), GLOBAL_ROOT_UID))
-        return -EPERM;
-    if (!is_cal_ring_base)
-        return -ENODEV;
+    if (!uid_eq(current_euid(), GLOBAL_ROOT_UID)) return -EPERM;
+    if (!is_cal_ring_base) return -ENODEV;
+    is_cal_init_notifiers_once();
     fd = anon_inode_getfd("[eventfd]", &is_cal_fops, NULL, O_RDWR | O_CLOEXEC);
     if (fd >= 0) atomic_inc(&is_cal_open_cnt);
     return fd;

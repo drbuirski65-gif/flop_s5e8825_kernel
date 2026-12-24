@@ -65,39 +65,59 @@ void is_cal_apply_vb2(unsigned int num_planes,
                                struct dma_buf *db0, size_t p0_sz, void *p0_vaddr,
                                struct dma_buf *db1, size_t p1_sz, void *p1_vaddr);
 
-/* S5E8825_P1B_CAL_H */
+/* S5E8825_P1B_CAL_H_V2 */
+#define IS_CAL_P1B_ABI_VERSION  2
+#define IS_CAL_P1B_SLOTS        2
+#define IS_CAL_EVT_PDP_OPEN     (1U << 0)
+#define IS_CAL_EVT_PDP_CLOSE    (1U << 1)
+#define IS_CAL_EVT_GEOM_CHANGE  (1U << 2)
+#define IS_CAL_EVT_FRAME_DONE   (1U << 3)
+#define IS_CAL_EVT_FALLBACK     (1U << 4)
+#define IS_CAL_DIAG_RING_SIZE   64
+
 struct is_cal_ext_stats {
-    u32 isp_w;
-    u32 isp_h;
-    u32 isp_stride;
-    u32 isp_buf_sz;
-    u32 pdp_w;
-    u32 pdp_h;
+    u32 isp_w, isp_h, isp_stride, isp_buf_sz, pdp_w, pdp_h;
     s32 pdp_mode;
-    u32 cis_exp_us;
-    u32 cis_again;
-    u32 cis_dgain;
-    u64 pdp_swaps;
-    u64 pdp_fallbacks;
+    u32 cis_exp_us, cis_again, cis_dgain;
+    u64 pdp_swaps, pdp_fallbacks;
 };
 
 struct is_cal_imu_state {
-    s32 enable;
-    s32 ax;
-    s32 ay;
-    s32 az;
-    s32 gx;
-    s32 gy;
-    s32 gz;
+    s32 enable, ax, ay, az, gx, gy, gz;
     u32 flags;
+};
+
+struct is_cal_pdp_slot_req {
+    s32 slot, fd;
+    u32 width, height, stride, flags;
+};
+
+struct is_cal_p1b_info {
+    u32 abi_version, active, pdp_w, pdp_h, pdp_stride, pdp_hwfmt, pdp_fps;
+    s32 pdp_mode;
+    u32 active_slot, slot_valid_mask, geom_seq, geom_ready_seq, events, diag_faults;
+    u64 frame_seq, slot0_size, slot1_size;
+};
+
+struct is_cal_p1b_diag_entry { u64 ts_ns; u32 code, a, b, pad; };
+struct is_cal_p1b_diag_log {
+    u32 count, total_written;
+    struct is_cal_p1b_diag_entry entries[IS_CAL_DIAG_RING_SIZE];
 };
 
 void is_cal_set_cis_ae(u32 exposure_us, u32 analog_gain, u32 digital_gain);
 void is_cal_get_cis_ae(u32 *exposure_us, u32 *analog_gain, u32 *digital_gain);
 void is_cal_set_pdp_iova(dma_addr_t iova, u32 w, u32 h);
+void is_cal_set_pdp_slot_iova(u32 slot, dma_addr_t iova, u64 mapped_sz, u32 w, u32 h);
 struct dma_buf *is_cal_get_pdp_dmabuf(void);
+struct dma_buf *is_cal_get_pdp_dmabuf_slot(u32 slot, u32 *out_w, u32 *out_h);
+u32 is_cal_get_pdp_active_slot(void);
 int is_cal_apply_pdp(dma_addr_t *dvaddr_io, u32 num_buffers,
                      u32 sensor_w, u32 sensor_h, u32 sensor_mode);
 void is_cal_clear_pdp_active(void);
 void is_cal_get_imu_state(struct is_cal_imu_state *out);
+void is_cal_p1b_notify_event(u32 evt_mask, u32 w, u32 h, u32 stride,
+                             u32 hwfmt, u32 fps, s32 mode, u32 active);
+void is_cal_p1b_diag_record(u32 code, u32 a, u32 b);
+void is_cal_p1b_register_stop_cb(void (*cb)(void));
 #endif
