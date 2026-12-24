@@ -12,6 +12,9 @@
 #include <linux/dma-buf.h>
 #include <linux/scatterlist.h>
 #include <linux/workqueue.h>
+#include <linux/math64.h>
+#include <linux/ktime.h>
+#include <linux/hrtimer.h>
 #include <linux/exynos_is_cal.h>
 #include <linux/kernel.h>
 #include <linux/errno.h>
@@ -117,6 +120,124 @@ mutex_unlock(&p1b_map_lock);
 static DECLARE_WORK(p1b_map_work, p1b_pdp_map_worker);
 
 static bool p1b_dma_active[4];
+static DEFINE_SPINLOCK(p1b_pace_lock);
+struct p1b_pacer {
+	struct hrtimer timer;
+	struct is_pdp *pdp;
+	ktime_t last_kt;
+	dma_addr_t dva[8];
+	u32 nbuf;
+	u32 id;
+	bool pending;
+};
+static struct p1b_pacer p1b_pacers[4];
+static bool p1b_timers_inited;
+
+static enum hrtimer_restart p1b_pace_timer_fn(struct hrtimer *t)
+{
+	struct p1b_pacer *pc = container_of(t, struct p1b_pacer, timer);
+	unsigned long flags;
+
+	spin_lock_irqsave(&p1b_pace_lock, flags);
+	if (!p1b_dma_active[pc->id] || !pc->pending || !pc->pdp ||
+	    atomic_read(&is_cal_mode) != S5E8825_CAL_MODE_PDP) {
+		pc->pending = false;
+		spin_unlock_irqrestore(&p1b_pace_lock, flags);
+		return HRTIMER_NORESTART;
+	}
+	if (!pdp_hw_g_idle_state(pc->pdp->base)) {
+		hrtimer_forward_now(t, ns_to_ktime(500000ULL));
+		spin_unlock_irqrestore(&p1b_pace_lock, flags);
+		return HRTIMER_RESTART;
+	}
+	pdp_hw_s_fro(pc->pdp->base, pc->nbuf);
+	pdp_hw_s_rdma_addr(pc->pdp->base, pc->dva, pc->nbuf, 0, pc->pdp->sensor_cfg);
+	pdp_hw_s_path(pc->pdp->base, DMA);
+	pdp_hw_s_one_shot_enable(pc->pdp);
+	pc->last_kt = ktime_get();
+	pc->pending = false;
+	spin_unlock_irqrestore(&p1b_pace_lock, flags);
+	return HRTIMER_NORESTART;
+}
+
+static void p1b_pace_init_once(void)
+{
+	u32 i;
+
+	if (p1b_timers_inited)
+		return;
+	for (i = 0; i < 4; i++) {
+		p1b_pacers[i].id = i;
+		p1b_pacers[i].pdp = NULL;
+		p1b_pacers[i].last_kt = 0;
+		p1b_pacers[i].nbuf = 1;
+		p1b_pacers[i].pending = false;
+		hrtimer_init(&p1b_pacers[i].timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
+		p1b_pacers[i].timer.function = p1b_pace_timer_fn;
+	}
+	p1b_timers_inited = true;
+}
+
+static void p1b_pace_stop(u32 id)
+{
+	unsigned long flags;
+
+	id &= 3;
+	spin_lock_irqsave(&p1b_pace_lock, flags);
+	p1b_dma_active[id] = false;
+	p1b_pacers[id].pending = false;
+	p1b_pacers[id].last_kt = 0;
+	p1b_pacers[id].pdp = NULL;
+	spin_unlock_irqrestore(&p1b_pace_lock, flags);
+	if (p1b_timers_inited)
+		hrtimer_cancel(&p1b_pacers[id].timer);
+}
+
+static void p1b_pace_kick(struct is_pdp *pdp, dma_addr_t *dva, u32 nbuf)
+{
+	struct p1b_pacer *pc;
+	unsigned long flags;
+	u32 id, fps;
+	u64 frame_ns;
+	ktime_t now, target;
+
+	if (!p1b_timers_inited)
+		return;
+	id = pdp->id & 3;
+	pc = &p1b_pacers[id];
+	fps = (pdp->sensor_cfg && pdp->sensor_cfg->framerate) ? pdp->sensor_cfg->framerate : 30;
+	if (fps < 15)
+		fps = 15;
+	if (fps > 120)
+		fps = 120;
+	frame_ns = div_u64(1000000000ULL, fps);
+
+	spin_lock_irqsave(&p1b_pace_lock, flags);
+	if (!p1b_dma_active[id]) {
+		spin_unlock_irqrestore(&p1b_pace_lock, flags);
+		return;
+	}
+	pc->pdp = pdp;
+	pc->nbuf = nbuf;
+	memcpy(pc->dva, dva, nbuf * sizeof(dma_addr_t));
+	now = ktime_get();
+	target = pc->last_kt ? ktime_add_ns(pc->last_kt, frame_ns) : now;
+	if (ktime_compare(now, target) >= 0 && pdp_hw_g_idle_state(pdp->base)) {
+		pdp_hw_s_fro(pdp->base, nbuf);
+		pdp_hw_s_rdma_addr(pdp->base, dva, nbuf, 0, pdp->sensor_cfg);
+		pdp_hw_s_path(pdp->base, DMA);
+		pdp_hw_s_one_shot_enable(pdp);
+		pc->last_kt = now;
+		pc->pending = false;
+	} else {
+		pc->pending = true;
+		if (ktime_compare(target, now) <= 0)
+			target = ktime_add_ns(now, 500000ULL);
+		if (!hrtimer_active(&pc->timer))
+			hrtimer_start(&pc->timer, target, HRTIMER_MODE_ABS);
+	}
+	spin_unlock_irqrestore(&p1b_pace_lock, flags);
+}
 
 static struct device *p1b_get_iommu_dev(struct device *fallback)
 {
@@ -132,6 +253,7 @@ static void p1b_pdp_map_sync(struct device *dev)
 	struct sg_table *sgt;
 
 	mutex_lock(&p1b_map_lock);
+	p1b_pace_init_once();
 	if (!dev || atomic_read(&is_cal_mode) != S5E8825_CAL_MODE_PDP) {
 		p1b_pdp_unmap_locked();
 		mutex_unlock(&p1b_map_lock);
@@ -1164,7 +1286,7 @@ static int is_hw_pdp_init_config(struct is_hw_ip *hw_ip, u32 instance, struct is
 			is_cal_set_pdp_iova(p1b_iova,
 				sensor_cfg->input[pdp->img_vc].width,
 				sensor_cfg->input[pdp->img_vc].height);
-			pdp_hw_update_rdma_linegap(pdp->base, sensor_cfg, pdp, 0,
+			pdp_hw_update_rdma_linegap(pdp->base, sensor_cfg, pdp, 2,
 				min_fps, max_fps);
 		} else {
 			p1b_dma_active[pdp->id & 3] = false;
@@ -2042,7 +2164,7 @@ static int is_hw_pdp_disable(struct is_hw_ip *hw_ip, u32 instance, ulong hw_map)
 		msinfo_hw("flush pdp wq for stat1\n", instance, hw_ip);
 
 	clear_bit(HW_RUN, &hw_ip->state);
-	p1b_dma_active[pdp->id & 3] = false;
+	p1b_pace_stop(pdp->id & 3);
 	p1b_pdp_unmap_dev(p1b_get_iommu_dev(pdp->dev));
 
 	return ret;
@@ -2174,11 +2296,7 @@ num_buffers, 0, pdp->sensor_cfg);
 			for (k = 0; k < p1b_n; k++)
 				p1b_dva[k] = p1b_fb;
 			is_cal_apply_pdp(p1b_dva, p1b_n, p1b_w, p1b_h, p1b_m);
-			pdp_hw_s_fro(pdp->base, p1b_n);
-			pdp_hw_s_rdma_addr(pdp->base, p1b_dva, p1b_n, 0, pdp->sensor_cfg);
-			pdp_hw_s_path(pdp->base, DMA);
-			if (pdp_hw_g_idle_state(pdp->base))
-				pdp_hw_s_one_shot_enable(pdp);
+			p1b_pace_kick(pdp, p1b_dva, p1b_n);
 		}
 	}
 

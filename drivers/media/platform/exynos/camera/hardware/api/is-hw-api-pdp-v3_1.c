@@ -9,6 +9,7 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/math64.h>
 #include <linux/delay.h>
 #include <dt-bindings/camera/exynos_is_dt.h>
 
@@ -1759,12 +1760,33 @@ void pdp_hw_update_rdma_linegap(void __iomem *base,
 		total_gap = MIN_CONFIG_LOCK_TIME - cl_margin; /* us */
 		if (f_duration > MIN_CONFIG_LOCK_TIME)
 			line_gap = (freq / MHZ) * (total_gap * weight) / sensor_cfg->height;
+	} else if (en_votf == 2) {
+		u32 w = sensor_cfg->input[pdp->img_vc].width ?
+			sensor_cfg->input[pdp->img_vc].width : sensor_cfg->width;
+		u32 h = sensor_cfg->input[pdp->img_vc].height ?
+			sensor_cfg->input[pdp->img_vc].height : sensor_cfg->height;
+		u32 fps_p1b = framerate ? framerate : 30;
+		u32 f_us = 1000000U / fps_p1b;
+		u32 target_us = (f_us * 65U) / 100U;
+		u32 freq_mhz = freq / MHZ;
+		u32 base_us = (freq_mhz && w && h) ?
+			(u32)div_u64((u64)w * h * 10ULL, (u64)freq_mhz * 25ULL) : 0;
+
+		if (h && freq_mhz && target_us > base_us) {
+			total_gap = target_us - base_us;
+			line_gap = (u32)div_u64((u64)freq_mhz * total_gap, h);
+		}
+		if (line_gap < PDP_RDMA_LINE_GAP)
+			line_gap = PDP_RDMA_LINE_GAP;
+		if (line_gap > 0xffffU)
+			line_gap = 0xffffU;
 	}
 
 set_linegap:
-	if (pdp->r_line_gap != line_gap) {
-		info("[HW][PDP%d] add line gap %u px (freq %u MHz vvalid %u us, req %u us)\n",
-				pdp->id, line_gap, freq / MHZ, vvalid_time, req_vvalid_time);
+	if (en_votf == 2 || pdp->r_line_gap != line_gap) {
+		if (pdp->r_line_gap != line_gap)
+			info("[HW][PDP%d] add line gap %u px (freq %u MHz vvalid %u us, req %u us)\n",
+					pdp->id, line_gap, freq / MHZ, vvalid_time, req_vvalid_time);
 
 		PDP_SET_R(base, PDP_R_RDMA_BAYER_LINEGAP, line_gap);
 		pdp->r_line_gap = line_gap;
